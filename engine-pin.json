@@ -1,0 +1,8 @@
+{
+  "engine_tree_sha256": "d39ab2c21960a175f6cbd5c18e06ac3175a7c1e91c178a5eb090acaba40d2b8e",
+  "go": "go1.25.4",
+  "sha256": {
+    "linux": "356dcbd60880e2545f5a9aa15b41c395768308df72fc20c1414944cc72b21527",
+    "windows": "c48cef837ff4def47be6475b2301321582e5d427bb2075eff24ca775f653c74c"
+  }
+}

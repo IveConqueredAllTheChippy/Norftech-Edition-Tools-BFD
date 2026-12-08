@@ -1,0 +1,63 @@
+module github.com/xypwn/filediver
+
+go 1.25.0
+
+require (
+	github.com/adrg/xdg v0.5.3
+	github.com/andygrunwald/vdf v1.1.0
+	github.com/expr-lang/expr v1.17.8
+	github.com/go-audio/audio v1.0.0
+	github.com/go-audio/wav v1.1.0
+	github.com/go-gl/mathgl v1.2.0
+	github.com/gobwas/glob v0.2.3
+	github.com/hellflame/argparse v1.12.2
+	github.com/iancoleman/strcase v0.3.0
+	github.com/jfreymuth/vorbis v1.0.2
+	github.com/jwalton/go-supportscolor v1.2.0
+	github.com/klauspost/compress v1.19.1
+	github.com/mattn/go-shellwords v1.0.12
+	github.com/pierrec/lz4/v4 v4.1.25
+	github.com/qmuntal/gltf v0.24.3
+	github.com/stretchr/testify v1.11.1
+	github.com/walles/moor/v2 v2.16.2
+	github.com/x448/float16 v0.8.4
+	golang.org/x/image v0.40.0
+	golang.org/x/sys v0.47.0
+	golang.org/x/text v0.37.0
+)
+
+require github.com/charlievieth/strcase v0.0.6 // indirect
+
+require (
+	github.com/alecthomas/chroma/v2 v2.22.0 // indirect
+	github.com/cpuguy83/go-md2man/v2 v2.0.2 // indirect
+	github.com/davecgh/go-spew v1.1.1 // indirect
+	github.com/dlclark/regexp2 v1.11.5 // indirect
+	github.com/go-audio/riff v1.0.0 // indirect
+	github.com/go-enry/go-enry/v2 v2.9.6 // indirect
+	github.com/go-enry/go-oniguruma v1.2.1 // indirect
+	github.com/kr/pretty v0.3.1 // indirect
+	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
+	github.com/pmezard/go-difflib v1.0.0 // indirect
+	github.com/rivo/uniseg v0.4.7 // indirect
+	github.com/rogpeppe/go-internal v1.14.1 // indirect
+	github.com/russross/blackfriday/v2 v2.1.0 // indirect
+	github.com/sirupsen/logrus v1.9.4 // indirect
+	github.com/tc-hib/go-winres v0.3.3 // indirect
+	github.com/tc-hib/winres v0.2.1 // indirect
+	github.com/ulikunitz/xz v0.5.16 // indirect
+	github.com/urfave/cli/v2 v2.25.7 // indirect
+	github.com/xrash/smetrics v0.0.0-20201216005158-039620a65673 // indirect
+	golang.org/x/crypto v0.46.0
+	golang.org/x/mod v0.36.0 // indirect
+	golang.org/x/sync v0.22.0 // indirect
+	golang.org/x/term v0.45.0 // indirect
+	golang.org/x/tools v0.45.0 // indirect
+	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
+)
+
+tool (
+	github.com/tc-hib/go-winres
+	golang.org/x/tools/cmd/stringer
+)

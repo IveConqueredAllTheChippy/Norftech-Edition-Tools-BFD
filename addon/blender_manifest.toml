@@ -1,0 +1,12 @@
+schema_version = "1.0.0"
+id = "norftech_sdk"
+version = "0.3.0"
+name = "Norftech SDK"
+tagline = "Import Helldivers 2 models from local game files"
+maintainer = "Norftech"
+type = "add-on"
+blender_version_min = "4.5.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read the selected game folder and stage model exports"

@@ -1,0 +1,4 @@
+# Don't include python scripts that aren't part of filediver itself
+scripts/resources/*.py -linguist-detectable
+# Never change line ends: the add-on's engine pin hashes the files' bytes.
+* -text
