@@ -66,6 +66,10 @@ This runs the tests that need nothing but Python. Two kinds of test **skip** unl
 - Capes can be listed but not imported yet.
 - Very large models take a while: the panel says "Blender will pause for a few seconds…" while it builds them, and one model (the ICBM silo) asks for confirmation because it takes about 20 seconds.
 
+## Support Norftech
+If you like my work, consider supporting me on [Ko-fi](https://ko-fi.com/fatchippyman).
+Every donation goes straight to Norftech R&D (mostly chippy teas). Up the Norf.
+
 ## Credits and licences
 
 - The add-on's own code is GPL-3.0-or-later (`LICENSE`). The engine in `engine/` keeps its BSD-3-Clause licence (`engine/LICENSE`) except its two name lists from IveConqueredAllTheChippy, which are GPL-3.0-or-later; engines built from it are GPL-3.0-or-later. Third-party notices are in `NOTICES.md`, and where each part came from is in `SOURCES.md`.
