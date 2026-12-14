@@ -2,7 +2,9 @@ package material
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/qmuntal/gltf"
 	"github.com/qmuntal/gltf/modeler"
@@ -499,10 +502,8 @@ func WriteDDS(ctx *extractor.Context, doc *gltf.Document, ddsR io.ReadSeeker, po
 func writeTexture(ctx *extractor.Context, doc *gltf.Document, id stingray.Hash, postProcess func(image.Image) (image.Image, error), imgOpts *ImageOptions, suffix string) (uint32, error) {
 	textureId := ctx.OverrideAsset(stingray.NewFileID(id, stingray.Sum("texture")))
 	// Check if we've already added this texture
-	for j, texture := range doc.Textures {
-		if doc.Images[*texture.Source].Name == (textureId.Name.String() + suffix) {
-			return uint32(j), nil
-		}
+	if j, ok := findReusableTexture(doc, textureId.Name.String()+suffix, imgOpts != nil && imgOpts.Raw); ok {
+		return j, nil
 	}
 
 	ddsData, err := extr_texture.ExtractDDSData(ctx, textureId)
@@ -1595,6 +1596,15 @@ func AddMaterial(ctx *extractor.Context, mat *material.Material, doc *gltf.Docum
 			if !used {
 				materialSettingsAndTextures["decal_id"] = "unused"
 			}
+		} else if mat.BaseMaterial.Value != 0 {
+			// Newer builds' shaders carry no reflection data. Use the fact carried
+			// from the last build that did (decal_id_use.json); a base that is not
+			// in the table keeps decals on, with a warning.
+			if used, known := carriedDecalIDUse(mat.BaseMaterial); !known {
+				ctx.Warnf("decal_id use of base material %v is not known on this build: decals stay on", mat.BaseMaterial.String())
+			} else if !used {
+				materialSettingsAndTextures["decal_id"] = "unused"
+			}
 		}
 	}
 
@@ -1665,9 +1675,16 @@ func AddMaterial(ctx *extractor.Context, mat *material.Material, doc *gltf.Docum
 	if isBuildingMaterial {
 		decalUVIndex, err := checkBuildingShaderDecalUV(ctx, mat)
 		if err != nil {
-			ctx.Warnf("failed to determine building material's decal uvmap, defaulting to uvmap 0")
+			// The shader could not be read (8.0.0's material file no longer parses). Do not guess 0:
+			// say it is unknown, and let the importer choose by the mesh's own UV layers.
+			ctx.Warnf("failed to determine building material's decal uvmap, leaving it to the importer: %v", err)
+			materialSettingsAndTextures["filediver_decal_uvmap"] = "unknown"
+			if mat.BaseMaterial == stingray.Sum("content/art_shared/base_shaders/m_colonies_master_decal_only") {
+				materialSettingsAndTextures["filediver_decal_only"] = true
+			}
+		} else {
+			materialSettingsAndTextures["filediver_decal_uvmap"] = decalUVIndex
 		}
-		materialSettingsAndTextures["filediver_decal_uvmap"] = decalUVIndex
 	}
 
 	if len(mat.Settings) != 0 {
@@ -2157,4 +2174,55 @@ func ConvertToFolder(ctx *extractor.Context) error {
 	}
 
 	return nil
+}
+
+// findReusableTexture returns the first texture of doc whose image has this
+// name. A raw-DDS request (the LUT textures) cannot reuse a texture that was
+// written without its DDS earlier under the same name: it gets none, so the
+// caller writes its own.
+func findReusableTexture(doc *gltf.Document, imageName string, raw bool) (uint32, bool) {
+	for j, texture := range doc.Textures {
+		if doc.Images[*texture.Source].Name != imageName {
+			continue
+		}
+		if raw && texture.Extensions["MSFT_texture_dds"] == nil {
+			continue
+		}
+		return uint32(j), true
+	}
+	return 0, false
+}
+
+//go:embed decal_id_use.json
+var decalIDUseJSON []byte
+
+var (
+	decalIDUseOnce  sync.Once
+	decalIDUseTable map[stingray.Hash]bool
+)
+
+// carriedDecalIDUse returns whether the base material's shader uses decal_id,
+// from the table read once from an older build's shader reflection data
+// (tools/decalidtable). known is false for a base that is not in the table.
+func carriedDecalIDUse(base stingray.Hash) (used, known bool) {
+	decalIDUseOnce.Do(func() {
+		var file struct {
+			Used map[string]*bool `json:"decal_id_used"`
+		}
+		decalIDUseTable = map[stingray.Hash]bool{}
+		if json.Unmarshal(decalIDUseJSON, &file) != nil {
+			return
+		}
+		for key, v := range file.Used {
+			if v == nil {
+				continue
+			}
+			var value uint64
+			if _, err := fmt.Sscanf(key, "0x%x", &value); err == nil {
+				decalIDUseTable[stingray.Hash{Value: value}] = *v
+			}
+		}
+	})
+	used, known = decalIDUseTable[base]
+	return
 }

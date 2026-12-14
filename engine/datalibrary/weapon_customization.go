@@ -178,6 +178,9 @@ func ParseWeaponCustomizationSettings(getResource GetResourceFunc, stringmap map
 			return nil, fmt.Errorf("read rawSettings: %v", err)
 		}
 
+		if err := checkTableRange(len(weaponCustomizationSettings), base, rawSettings.ItemsOffset, uint64(rawSettings.ItemsCount), binary.Size(rawWeaponCustomizableItem{})); err != nil {
+			return nil, fmt.Errorf("items of weapon customization %d: %v", i, err)
+		}
 		rawCustomizableItems := make([]rawWeaponCustomizableItem, rawSettings.ItemsCount)
 		_, err := r.Seek(base+int64(rawSettings.ItemsOffset), io.SeekStart)
 		if err != nil {
@@ -191,10 +194,14 @@ func ParseWeaponCustomizationSettings(getResource GetResourceFunc, stringmap map
 		items := make([]WeaponCustomizableItem, 0)
 		for _, rawItem := range rawCustomizableItems {
 			var item WeaponCustomizableItem
-			debugNameBytes := weaponCustomizationSettings[base+int64(rawItem.DebugNameOffset):]
-			terminator := bytes.IndexByte(debugNameBytes, 0)
-			if terminator != -1 {
-				item.DebugName = string(debugNameBytes[:terminator])
+			if rawItem.DebugNameOffset != noOffset {
+				if err := checkTableRange(len(weaponCustomizationSettings), base, rawItem.DebugNameOffset, 0, 1); err != nil {
+					return nil, fmt.Errorf("debug name of weapon customization %d: %v", i, err)
+				}
+				debugNameBytes := weaponCustomizationSettings[base+int64(rawItem.DebugNameOffset):]
+				if terminator := bytes.IndexByte(debugNameBytes, 0); terminator != -1 {
+					item.DebugName = string(debugNameBytes[:terminator])
+				}
 			}
 
 			item.AddPath = rawItem.AddPath
@@ -226,6 +233,9 @@ func ParseWeaponCustomizationSettings(getResource GetResourceFunc, stringmap map
 			item.ID = rawItem.ID
 			item.Icon = rawItem.Icon
 			item.SortGroups = rawItem.SortGroups
+			if err := checkTableRange(len(weaponCustomizationSettings), base, rawItem.SlotsOffset, rawItem.SlotsCount, 4); err != nil {
+				return nil, fmt.Errorf("slots of weapon customization %d: %v", i, err)
+			}
 			item.Slots = make([]enum.WeaponCustomizationSlot, rawItem.SlotsCount)
 			if _, err := r.Seek(base+int64(rawItem.SlotsOffset), io.SeekStart); err != nil {
 				return nil, err
@@ -235,6 +245,9 @@ func ParseWeaponCustomizationSettings(getResource GetResourceFunc, stringmap map
 				return nil, err
 			}
 
+			if err := checkTableRange(len(weaponCustomizationSettings), base, rawItem.UIWidgetColorsOffset, rawItem.UIWidgetColorsCount, binary.Size(mgl32.Vec3{})); err != nil {
+				return nil, fmt.Errorf("widget colours of weapon customization %d: %v", i, err)
+			}
 			item.UIWidgetColors = make([]mgl32.Vec3, rawItem.UIWidgetColorsCount)
 			if _, err := r.Seek(base+int64(rawItem.UIWidgetColorsOffset), io.SeekStart); err != nil {
 				return nil, err

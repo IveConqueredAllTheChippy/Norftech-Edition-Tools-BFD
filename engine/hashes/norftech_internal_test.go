@@ -6,13 +6,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The owner's lists are exactly the names that upstream's lists do not have: 4,919 and 2,493.
+// The owner's lists contain 5,280 and 2,493 names absent from the bundled upstream lists.
 func TestNorftechListsHoldNothingFromUpstreamAndKeepTheirCounts(t *testing.T) {
 	for _, c := range []struct {
 		own, upstream string
 		count         int
 	}{
-		{NorftechNames, upstreamHashes, 5211},
+		{NorftechNames, upstreamHashes, 5280},
 		{NorftechThinHashes, upstreamThinHashes, 2493},
 	} {
 		own := ParseHashes(c.own)

@@ -68,6 +68,18 @@ func ParseDXBC(r io.ReadSeeker) (*DXBC, error) {
 		return nil, fmt.Errorf("not a DXBC file")
 	}
 
+	if cur, err := r.Seek(0, io.SeekCurrent); err == nil {
+		end, err := r.Seek(0, io.SeekEnd)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := r.Seek(cur, io.SeekStart); err != nil {
+			return nil, err
+		}
+		if uint64(header.ChunkCount) > uint64(end-cur)/4 {
+			return nil, fmt.Errorf("chunk count %d does not fit in the remaining %d bytes", header.ChunkCount, end-cur)
+		}
+	}
 	chunkOffsets := make([]uint32, header.ChunkCount)
 	if err := binary.Read(r, binary.LittleEndian, &chunkOffsets); err != nil {
 		return nil, fmt.Errorf("read chunk offsets: %v", err)

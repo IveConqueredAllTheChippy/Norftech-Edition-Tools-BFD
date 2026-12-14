@@ -97,10 +97,7 @@ type rawUnitCustomizationSettings struct {
 	CollectionType       UnitCustomizationCollectionType
 	ObjectName           uint32
 	SkinName             uint32
-	_                    [4]uint8
-	UIStrOffset          int64
 	CategoryType         UnitCustomizationCollectionCategoryType
-	_                    [4]uint8
 	SkinsOffset          uint64
 	SkinsCount           uint64
 	ShowroomOffset       mgl32.Vec3
@@ -135,7 +132,6 @@ type UnitCustomizationSettings struct {
 	CollectionType       UnitCustomizationCollectionType         `json:"collection_type"`
 	ObjectName           string                                  `json:"object_name"`
 	SkinName             string                                  `json:"skin_name"`
-	UIStr                string                                  `json:"ui_str"`
 	CategoryType         UnitCustomizationCollectionCategoryType `json:"category_type"`
 	Skins                []UnitCustomizationSetting              `json:"skins,omitempty"`
 	ShowroomOffset       mgl32.Vec3                              `json:"showroom_offset"`
@@ -190,7 +186,6 @@ type rawUnitCustomizationSetting struct {
 	AddPath              stingray.Hash
 	Name                 uint32
 	_                    [4]byte
-	UIStrOffset          int64
 	Thumbnail            stingray.Hash
 	UIWidgetColorsOffset uint64
 	UIWidgetColorsCount  uint64
@@ -199,7 +194,6 @@ type rawUnitCustomizationSetting struct {
 type UnitCustomizationSetting struct {
 	Name           string                     `json:"name"`
 	DebugName      string                     `json:"debug_name"`
-	UIStr          string                     `json:"ui_str"`
 	ID             stingray.ThinHash          `json:"id"`
 	AddPath        stingray.Hash              `json:"add_path"`
 	Archive        stingray.Hash              `json:"archive"`
@@ -494,6 +488,13 @@ func ParseUnitCustomizationSettings(getResource GetResourceFunc, stringmap map[u
 			return nil, fmt.Errorf("read rawSettings: %v", err)
 		}
 
+		if rawSettings.SkinsCount > 5000 {
+			return nil, fmt.Errorf("skins count too high: %x", rawSettings.SkinsCount)
+		}
+
+		if err := checkTableRange(len(unitCustomizationSettings), base, rawSettings.SkinsOffset, rawSettings.SkinsCount, binary.Size(rawUnitCustomizationSetting{})); err != nil {
+			return nil, fmt.Errorf("skins of unit customization %d: %v", i, err)
+		}
 		rawSettingsSlice := make([]rawUnitCustomizationSetting, rawSettings.SkinsCount)
 		_, err := r.Seek(base+int64(rawSettings.SkinsOffset), io.SeekStart)
 		if err != nil {
@@ -515,20 +516,20 @@ func ParseUnitCustomizationSettings(getResource GetResourceFunc, stringmap map[u
 		skins := make([]UnitCustomizationSetting, 0)
 		for _, rawSkin := range rawSettingsSlice {
 			var skin UnitCustomizationSetting
-			debugNameBytes := unitCustomizationSettings[base+int64(rawSkin.DebugNameOffset):]
-			terminator := bytes.IndexByte(debugNameBytes, 0)
-			if terminator != -1 {
-				skin.DebugName = string(debugNameBytes[:terminator])
-			}
-
-			if rawSkin.UIStrOffset > 0 {
-				uiStrBytes := unitCustomizationSettings[base+int64(rawSkin.UIStrOffset):]
-				terminator := bytes.IndexByte(uiStrBytes, 0)
-				if terminator != -1 {
-					skin.UIStr = string(uiStrBytes[:terminator])
+			// An all-ones offset means "no debug name" (the real table has it).
+			if rawSkin.DebugNameOffset != noOffset {
+				if err := checkTableRange(len(unitCustomizationSettings), base, rawSkin.DebugNameOffset, 0, 1); err != nil {
+					return nil, fmt.Errorf("debug name of unit customization %d: %v", i, err)
+				}
+				debugNameBytes := unitCustomizationSettings[base+int64(rawSkin.DebugNameOffset):]
+				if terminator := bytes.IndexByte(debugNameBytes, 0); terminator != -1 {
+					skin.DebugName = string(debugNameBytes[:terminator])
 				}
 			}
 
+			if err := checkTableRange(len(unitCustomizationSettings), base, rawSkin.UIWidgetColorsOffset, rawSkin.UIWidgetColorsCount, binary.Size(mgl32.Vec3{})); err != nil {
+				return nil, fmt.Errorf("widget colours of unit customization %d: %v", i, err)
+			}
 			skin.UIWidgetColors = make([]mgl32.Vec3, rawSkin.UIWidgetColorsCount)
 			_, err := r.Seek(base+int64(rawSkin.UIWidgetColorsOffset), io.SeekStart)
 			if err != nil {
@@ -555,7 +556,9 @@ func ParseUnitCustomizationSettings(getResource GetResourceFunc, stringmap map[u
 
 			skin.Archive, ok = addPathMap[rawSkin.AddPath.Value]
 			if !ok {
-				return nil, fmt.Errorf("could not find %x in hash lookup table", rawSkin.AddPath.Value)
+				// The table is newer than this build: a skin the build does not have. Leave it out
+				// instead of failing the whole list (0.3.0 showed the skins an older build had).
+				continue
 			}
 
 			delta, ok := deltas[rawSkin.AddPath]
@@ -612,21 +615,12 @@ func ParseUnitCustomizationSettings(getResource GetResourceFunc, stringmap map[u
 		if !ok {
 			parentCollectionStr = strconv.FormatUint(uint64(rawSettings.ParentCollectionStr), 16)
 		}
-		var uiStr string
-		if rawSettings.UIStrOffset > 0 {
-			uiStrBytes := unitCustomizationSettings[base+int64(rawSettings.UIStrOffset):]
-			terminator := bytes.IndexByte(uiStrBytes, 0)
-			if terminator != -1 {
-				uiStr = string(uiStrBytes[:terminator])
-			}
-		}
 		toReturn = append(toReturn, UnitCustomizationSettings{
 			ParentCollectionStr:  parentCollectionStr,
 			ParentCollectionType: rawSettings.ParentCollectionType,
 			CollectionType:       rawSettings.CollectionType,
 			ObjectName:           objectName,
 			SkinName:             skinName,
-			UIStr:                uiStr,
 			CategoryType:         rawSettings.CategoryType,
 			Skins:                skins,
 			ShowroomOffset:       rawSettings.ShowroomOffset,
@@ -895,4 +889,27 @@ func ParseUnitCustomizationComponents() (map[stingray.Hash]UnitCustomizationComp
 	}
 
 	return result, nil
+}
+
+// noOffset is the offset a table uses for "nothing here".
+const noOffset = ^uint64(0)
+
+// checkTableRange reports an error unless count records of size bytes, starting offset bytes after base,
+// lie inside a table of length bytes. It checks before anything is allocated or sliced from a count or
+// offset the table itself gave.
+func checkTableRange(length int, base int64, offset, count uint64, size int) error {
+	if count == 0 && offset == noOffset {
+		return nil // an empty list with no place to point at
+	}
+	if base < 0 || base > int64(length) {
+		return fmt.Errorf("base %d is outside the table of %d bytes", base, length)
+	}
+	room := uint64(int64(length) - base)
+	if offset > room {
+		return fmt.Errorf("offset %d is outside the table of %d bytes", offset, length)
+	}
+	if size > 0 && count > (room-offset)/uint64(size) {
+		return fmt.Errorf("count %d does not fit in the table of %d bytes", count, length)
+	}
+	return nil
 }

@@ -73,6 +73,7 @@ type App struct {
 	ThinHashes         map[stingray.ThinHash]string
 	ArmorSets          map[stingray.Hash]datalib.ArmorSet
 	ArmorSetsSource    string
+	Warnings           []string // optional tables the open went on without
 	SkinOverrideGroups []datalib.UnitSkinOverrideGroup
 	WeaponPaintSchemes []datalib.WeaponCustomizableItem
 	AttachmentSlots    map[stingray.Hash]enum.WeaponCustomizationSlot
@@ -410,20 +411,24 @@ func OpenGameDirWithKeyFile(ctx context.Context, gameDir string, hashStrings []s
 		return nil, fmt.Errorf("error loading armor set definitions: %v", err)
 	}
 
+	var warnings []string
 	skinOverrideGroups, err := LoadSkinOverrides(dataDir, mapping)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[WARNING] skipping skin overrides: %v\n", err)
+		warnings = append(warnings, "The skin list could not be read, so skins are missing.")
 		skinOverrideGroups = nil
 	}
 
 	weaponPaintSchemes, err := LoadPaintSchemes(dataDir, mapping)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[WARNING] skipping weapon paint schemes: %v\n", err)
+		warnings = append(warnings, "The weapon paint list could not be read, so paint schemes are missing.")
 		weaponPaintSchemes = nil
 	}
 	attachmentSlots, err := LoadAttachmentSlots(dataDir, mapping, lookupHash)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[WARNING] skipping weapon attachment slots: %v\n", err)
+		warnings = append(warnings, "The weapon attachment list could not be read, so attachments are missing.")
 		attachmentSlots = make(map[stingray.Hash]enum.WeaponCustomizationSlot)
 	}
 
@@ -475,6 +480,7 @@ func OpenGameDirWithKeyFile(ctx context.Context, gameDir string, hashStrings []s
 		ThinHashes:         thinHashesMap,
 		ArmorSets:          armorSets,
 		ArmorSetsSource:    armorSetsSource,
+		Warnings:           warnings,
 		SkinOverrideGroups: skinOverrideGroups,
 		WeaponPaintSchemes: weaponPaintSchemes,
 		AttachmentSlots:    attachmentSlots,

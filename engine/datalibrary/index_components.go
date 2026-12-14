@@ -5,25 +5,96 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/xypwn/filediver/datalibrary/enum"
 	"github.com/xypwn/filediver/stingray"
 )
 
 // ParseMountComponentsFromData extracts the mount rows of a plaintext entity table.
 // Nil inputs select the corresponding embedded table and library.
+//
+// Rows are read by the member offsets the type library gives for MountComponent
+// and MountInfo, so tables whose rows carry extra trailing members (8.0.0 has
+// one, making the row 128 bytes instead of 120) read the same as older ones.
+// The approach of reading entity rows through the build's type library follows
+// the Norftech-Edition fork (BSD-3, see FORK.md).
 func ParseMountComponentsFromData(data, library []byte) (map[stingray.Hash]MountComponent, error) {
-	return readComponentRows(data, library, "MountComponent", func(row []byte) (MountComponent, error) {
-		var mount MountComponent
-		if len(row) != binary.Size(mount) {
-			return mount, fmt.Errorf("unsupported mount row size %d", len(row))
-		}
-		_, err := binary.Decode(row, binary.LittleEndian, &mount)
-		return mount, err
+	if library == nil {
+		library = typelib
+	}
+	layout, err := readMountLayout(library)
+	if err != nil {
+		return nil, err
+	}
+	return readComponentRows(data, library, "MountComponent", true, layout.decode)
+}
+
+type mountLayout struct {
+	arrayOffset, arrayStride, arrayLen int
+	path, attach, side, name           int
+	end                                int // end of the last MountInfo field
+}
+
+func readMountLayout(library []byte) (mountLayout, error) {
+	var l mountLayout
+	row, err := typeMembers(library, Sum("MountComponent"), func(m []componentArrayMember) bool {
+		return len(m) >= 1 && m[0].Type.Atom == INLINE_ARRAY && m[0].Type.Storage == STRUCT && m[0].TypeID == Sum("MountInfo") &&
+			m[0].Type.BitfieldInfoOrArrayLen.GetArrayLen() > 0
 	})
+	if err != nil {
+		return l, fmt.Errorf("MountComponent: %w", err)
+	}
+	info, err := typeMembers(library, Sum("MountInfo"), func(m []componentArrayMember) bool {
+		return len(m) >= 4 && m[0].Type.Storage == UINT64 && m[1].Type.Storage == UINT32 &&
+			m[2].Type.Storage == ENUM_INT32 && m[3].Type.Storage == UINT32
+	})
+	if err != nil {
+		return l, fmt.Errorf("MountInfo: %w", err)
+	}
+	l.arrayLen = int(row[0].Type.BitfieldInfoOrArrayLen.GetArrayLen())
+	l.arrayOffset = int(DLWidthDependentUInt32.Get64(row[0].Offset))
+	size := int(DLWidthDependentUInt32.Get64(row[0].Size))
+	if l.arrayStride, err = elementStride(size, l.arrayLen); err != nil {
+		return l, err
+	}
+	l.path, l.attach = int(DLWidthDependentUInt32.Get64(info[0].Offset)), int(DLWidthDependentUInt32.Get64(info[1].Offset))
+	l.side, l.name = int(DLWidthDependentUInt32.Get64(info[2].Offset)), int(DLWidthDependentUInt32.Get64(info[3].Offset))
+	l.end = max(l.path+8, l.attach+4, l.side+4, l.name+4)
+	if l.end > l.arrayStride {
+		return l, fmt.Errorf("MountInfo fields exceed its %d-byte element", l.arrayStride)
+	}
+	return l, nil
+}
+
+func elementStride(size, count int) (int, error) {
+	if count <= 0 || size%count != 0 {
+		return 0, fmt.Errorf("MountComponent infos size %d not a multiple of %d", size, count)
+	}
+	return size / count, nil
+}
+
+func (l mountLayout) decode(row []byte) (MountComponent, error) {
+	var mount MountComponent
+	if l.arrayLen != len(mount.Infos) {
+		return mount, fmt.Errorf("unsupported mount array length %d", l.arrayLen)
+	}
+	if l.arrayOffset < 0 || l.arrayOffset+l.arrayStride*l.arrayLen > len(row) {
+		return mount, fmt.Errorf("unsupported mount row size %d", len(row))
+	}
+	for i := range mount.Infos {
+		info := row[l.arrayOffset+i*l.arrayStride:]
+		mount.Infos[i] = MountInfo{
+			Path:       stingray.Hash{Value: binary.LittleEndian.Uint64(info[l.path:])},
+			AttachNode: stingray.ThinHash{Value: binary.LittleEndian.Uint32(info[l.attach:])},
+			MountSide:  enum.MountSide(binary.LittleEndian.Uint32(info[l.side:])),
+			Name:       stingray.ThinHash{Value: binary.LittleEndian.Uint32(info[l.name:])},
+		}
+	}
+	return mount, nil
 }
 
 // ParseUnitPathsFromData reads the unit hash at the start of each unit component row.
 func ParseUnitPathsFromData(data, library []byte) (map[stingray.Hash]stingray.Hash, error) {
-	return readComponentRows(data, library, "UnitComponent", func(row []byte) (stingray.Hash, error) {
+	return readComponentRows(data, library, "UnitComponent", false, func(row []byte) (stingray.Hash, error) {
 		if len(row) < 8 {
 			return stingray.Hash{}, fmt.Errorf("unit row too short")
 		}
@@ -31,7 +102,7 @@ func ParseUnitPathsFromData(data, library []byte) (map[stingray.Hash]stingray.Ha
 	})
 }
 
-func readComponentRows[T any](data, library []byte, rowName string, decode func([]byte) (T, error)) (map[stingray.Hash]T, error) {
+func readComponentRows[T any](data, library []byte, rowName string, only64Bit bool, decode func([]byte) (T, error)) (map[stingray.Hash]T, error) {
 	if data == nil {
 		data = entities
 	}
@@ -57,6 +128,10 @@ func readComponentRows[T any](data, library []byte, rowName string, decode func(
 	}
 	payload := data[offset+headerSize : offset+headerSize+int(header.Size)]
 
+	if only64Bit && header.Is64Bit == 0 {
+		// The mount layout reads the library's 64-bit offsets.
+		return nil, fmt.Errorf("%sData: 32-bit instances are not supported", rowName)
+	}
 	offsetFor := DLWidthDependentUInt32.Get32
 	if header.Is64Bit != 0 {
 		offsetFor = DLWidthDependentUInt32.Get64
@@ -110,11 +185,33 @@ type componentArrayMember struct {
 }
 
 func componentArrayMembers(data []byte, id DLHash, rowName string) ([2]componentArrayMember, error) {
-	var members [2]componentArrayMember
+	var result [2]componentArrayMember
+	expected := [2]DLHash{Sum("ComponentIndexData"), Sum(rowName)}
+	members, err := typeMembers(data, id, func(m []componentArrayMember) bool {
+		if len(m) != len(expected) {
+			return false
+		}
+		for j, member := range m {
+			if member.Type.Atom != INLINE_ARRAY || member.Type.Storage != STRUCT || member.TypeID != expected[j] {
+				return false
+			}
+		}
+		return true
+	})
+	if err != nil {
+		return result, err
+	}
+	copy(result[:], members)
+	return result, nil
+}
+
+// typeMembers reads the member descriptors of one type from a type library.
+// Two member layouts exist; the first one for which valid accepts the members wins.
+func typeMembers(data []byte, id DLHash, valid func([]componentArrayMember) bool) ([]componentArrayMember, error) {
 	var header DLTypeLibHeader
 	size, err := binary.Decode(data, binary.LittleEndian, &header)
 	if err != nil || string(header.ID[:]) != "LTLD" {
-		return members, fmt.Errorf("invalid type library")
+		return nil, fmt.Errorf("invalid type library")
 	}
 	hashesStart := uint64(size)
 	typesStart := hashesStart + 4*(uint64(header.TypeCount)+uint64(header.EnumCount))
@@ -122,7 +219,7 @@ func componentArrayMembers(data []byte, id DLHash, rowName string) ([2]component
 	enumSize := uint64(binary.Size(rawDLEnumDesc{}))
 	membersStart := typesStart + typeSize*uint64(header.TypeCount) + enumSize*uint64(header.EnumCount)
 	if membersStart > uint64(len(data)) {
-		return members, fmt.Errorf("truncated type library")
+		return nil, fmt.Errorf("truncated type library")
 	}
 	for i := range uint64(header.TypeCount) {
 		if binary.LittleEndian.Uint32(data[hashesStart+4*i:]) != uint32(id) {
@@ -130,10 +227,10 @@ func componentArrayMembers(data []byte, id DLHash, rowName string) ([2]component
 		}
 		var desc rawDLTypeDesc
 		if _, err := binary.Decode(data[typesStart+typeSize*i:], binary.LittleEndian, &desc); err != nil {
-			return members, err
+			return nil, err
 		}
-		if desc.MemberCount != uint32(len(members)) || uint64(desc.MemberStart)+uint64(desc.MemberCount) > uint64(header.MemberCount) {
-			return members, fmt.Errorf("invalid component member range")
+		if desc.MemberCount == 0 || uint64(desc.MemberStart)+uint64(desc.MemberCount) > uint64(header.MemberCount) {
+			return nil, fmt.Errorf("invalid member range")
 		}
 		// Both libraries report version 4. The release member is 52 bytes
 		// with two fields before the type. The current one has three.
@@ -141,26 +238,24 @@ func componentArrayMembers(data []byte, id DLHash, rowName string) ([2]component
 			{uint64(binary.Size(rawDLMemberDesc{})), 12},
 			{52, 8},
 		}
-		expected := [2]DLHash{Sum("ComponentIndexData"), Sum(rowName)}
 		for _, layout := range layouts {
 			if membersStart+layout.stride*uint64(header.MemberCount) > uint64(len(data)) {
 				continue
 			}
-			valid := true
+			members := make([]componentArrayMember, desc.MemberCount)
+			ok := true
 			for j := range members {
 				start := membersStart + layout.stride*(uint64(desc.MemberStart)+uint64(j)) + layout.typeOffset
-				_, err := binary.Decode(data[start:], binary.LittleEndian, &members[j])
-				member := members[j]
-				if err != nil || member.Type.Atom != INLINE_ARRAY || member.Type.Storage != STRUCT || member.TypeID != expected[j] {
-					valid = false
+				if _, err := binary.Decode(data[start:], binary.LittleEndian, &members[j]); err != nil {
+					ok = false
 					break
 				}
 			}
-			if valid {
+			if ok && valid(members) {
 				return members, nil
 			}
 		}
-		return members, fmt.Errorf("unrecognized component member layout")
+		return nil, fmt.Errorf("unrecognized member layout")
 	}
-	return members, fmt.Errorf("component type missing from library")
+	return nil, fmt.Errorf("type missing from library")
 }

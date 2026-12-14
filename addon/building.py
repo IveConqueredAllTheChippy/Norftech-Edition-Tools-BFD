@@ -19,6 +19,28 @@ IMAGE_SLOTS = {
 SURFACE_SLOTS = {"surface_data_array": "Image Texture.001", "Detail_Data": "Image Texture.002"}
 
 
+def decal_layer_groups(old, settings):
+    """Which UV layer the decals use, per object slot, when the engine could not read the shader.
+
+    Decal-only materials use the first UV set. Other materials use a second set when present.
+    A material shared by models with different choices gets one copy per choice.
+    Returns {None: None} when the engine knew the layer.
+    """
+    if settings.get("filediver_decal_uvmap") != "unknown":
+        return {None: None}
+    decal_only = settings.get("filediver_decal_only", False)
+    groups = {}
+    for obj in bpy.data.objects:
+        if obj.type != "MESH":
+            continue
+        for index, slot in enumerate(obj.material_slots):
+            if slot.material == old:
+                layer = 0 if decal_only or len(obj.data.uv_layers) < 2 else 1
+                groups.setdefault(layer, []).append((obj, index))
+    groups.setdefault(0, [])
+    return groups
+
+
 def apply_building(materials, recipes, folder):
     if not materials:
         return
@@ -35,17 +57,26 @@ def apply_building(materials, recipes, folder):
             signature = hashlib.sha256(json.dumps([
                 settings, [(item["use"], item["sha256"]) for item in recipe["textures"]]
             ], sort_keys=True).encode()).hexdigest()
-            material = cached.get(signature)
-            if material is None:
-                if template is None:
-                    template = load_template(LIBRARY, "HD2 Building")
-                material = template.copy()
-                material.use_fake_user = False
-                material.name = "HD2 Building " + old.name
-                material["norftech_building"] = signature
-                cached[signature] = material
-                apply_settings(material, recipe, folder, images)
-            old.user_remap(material)
+            # Switch layer-1 slots first. Layer 0 also receives users without an object slot.
+            for layer, slots in sorted(decal_layer_groups(old, settings).items(), reverse=True):
+                if layer == 0 and not old.users:
+                    continue
+                key = signature if layer is None else f"{signature}:{layer}"
+                material = cached.get(key)
+                if material is None:
+                    if template is None:
+                        template = load_template(LIBRARY, "HD2 Building")
+                    material = template.copy()
+                    material.use_fake_user = False
+                    material.name = "HD2 Building " + old.name
+                    material["norftech_building"] = key
+                    cached[key] = material
+                    apply_settings(material, recipe, folder, images, layer)
+                if layer != 1:
+                    old.user_remap(material)
+                else:
+                    for obj, index in slots:
+                        obj.material_slots[index].material = material
             bpy.data.materials.remove(old)
             yield
     finally:
@@ -95,7 +126,7 @@ def transparent_decal(images):
     return images[key]
 
 
-def apply_settings(material, recipe, folder, images):
+def apply_settings(material, recipe, folder, images, decal_layer=None):
     nodes = material.node_tree.nodes
     surfaces = {}
     for texture in recipe["textures"]:
@@ -132,5 +163,5 @@ def apply_settings(material, recipe, folder, images):
             group.inputs[name + " w"].default_value = value[3]
         else:
             group.inputs[name].default_value = value[0] if isinstance(value, list) and len(value) == 1 else value
-    uv_map = int(settings.get("filediver_decal_uvmap", 0))
+    uv_map = decal_layer if decal_layer is not None else int(settings.get("filediver_decal_uvmap", 0))
     nodes["UV Map"].uv_map = f"UVMap.{uv_map:03d}" if uv_map else "UVMap"

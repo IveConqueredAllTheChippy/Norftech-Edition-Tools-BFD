@@ -20,7 +20,7 @@ class ReleaseTests(unittest.TestCase):
             script = tools / "release.py"
             shutil.copyfile(TOOLS / script.name, script)
             for name in ("__init__.py", "armour.py", "blender_manifest.toml", "engine.py", "building.py",
-                         "model.py", "panel.py", "search.py", "textures.py", "shaders.py",
+                         "gltf_guard.py", "model.py", "panel.py", "search.py", "textures.py", "shaders.py",
                          "shaders/armour.blend", "shaders/building.blend"):
                 path = root / "addon" / name
                 path.parent.mkdir(parents=True, exist_ok=True)

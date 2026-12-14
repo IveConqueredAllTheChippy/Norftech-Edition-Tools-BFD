@@ -39,6 +39,7 @@ type manifest struct {
 	Files           []fileRecord       `json:"files"`
 	Seconds         map[string]float64 `json:"seconds"`
 	ArmorSetsSource string             `json:"armor_sets_source"`
+	Warnings        []string           `json:"warnings,omitempty"`
 }
 
 type engine struct {
@@ -167,6 +168,7 @@ func (e *engine) run(ctx context.Context, cmd string, args []string, stage *requ
 		return "", err
 	}
 	result.ArmorSetsSource = e.app.ArmorSetsSource
+	result.Warnings = e.app.Warnings
 	switch cmd {
 	case "export-glb":
 		err = e.glb(ctx, dir, *unit, archiveList, &result)

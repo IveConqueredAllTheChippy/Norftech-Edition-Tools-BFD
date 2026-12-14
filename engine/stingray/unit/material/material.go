@@ -247,6 +247,9 @@ func LoadMain(r io.ReadSeeker) (*Material, error) {
 	}
 	textureMap := make(map[stingray.ThinHash]stingray.Hash)
 	{
+		if err := fitsCount(r, uint64(hdr.NumTextures), 4+8); err != nil {
+			return nil, err
+		}
 		keys := make([]stingray.ThinHash, hdr.NumTextures)
 		for i := range keys {
 			if err := binary.Read(r, binary.LittleEndian, &keys[i]); err != nil {
@@ -265,6 +268,9 @@ func LoadMain(r io.ReadSeeker) (*Material, error) {
 	}
 	settingsMap := make(map[stingray.ThinHash][]float32)
 	{
+		if err := fitsCount(r, uint64(hdr.NumSettings), binary.Size(SettingDefinition{})); err != nil {
+			return nil, err
+		}
 		definitions := make([]SettingDefinition, hdr.NumSettings)
 		if err := binary.Read(r, binary.LittleEndian, &definitions); err != nil {
 			return nil, err
@@ -283,7 +289,14 @@ func LoadMain(r io.ReadSeeker) (*Material, error) {
 			case SettingTypeVector4:
 				data = make([]float32, 4)
 			case SettingTypeOther:
-				data = make([]float32, definition.Count*definition.Stride/4)
+				// Count and stride come from the file: the data must fit in what is left of it.
+				words := uint64(definition.Count) * uint64(definition.Stride) / 4
+				if err := fitsCount(r, words, 4); err != nil {
+					data = []float32{}
+					settingsMap[definition.Usage] = data
+					continue
+				}
+				data = make([]float32, words)
 			}
 			if err := binary.Read(r, binary.LittleEndian, &data); err != nil {
 				data = []float32{}
@@ -389,6 +402,9 @@ func LoadGPU(r io.ReadSeeker) (*MaterialGPU, error) {
 	if err := binary.Read(r, binary.LittleEndian, &material); err != nil {
 		return nil, err
 	}
+	if err := fitsCount(r, uint64(material.UnkArrayCount), binary.Size(UnkArrayEntry{})); err != nil {
+		return nil, err
+	}
 	unkArray := make([]UnkArrayEntry, material.UnkArrayCount)
 	if err := binary.Read(r, binary.LittleEndian, &unkArray); err != nil {
 		return nil, err
@@ -409,6 +425,9 @@ func LoadGPU(r io.ReadSeeker) (*MaterialGPU, error) {
 		}
 	}
 
+	if err := fitsCount(r, uint64(rawProgramList.NumPrograms), binary.Size(ProgramCountItem{})); err != nil {
+		return nil, err
+	}
 	programCounts := make([]ProgramCountItem, rawProgramList.NumPrograms)
 	if err := binary.Read(r, binary.LittleEndian, &programCounts); err != nil {
 		return nil, err
@@ -472,6 +491,9 @@ func LoadGPU(r io.ReadSeeker) (*MaterialGPU, error) {
 				return nil, err
 			}
 
+			if err := fitsCount(r, uint64(unkCount), 4); err != nil {
+				return nil, err
+			}
 			unkArray := make([]uint32, unkCount)
 			if err := binary.Read(r, binary.LittleEndian, &unkArray); err != nil {
 				return nil, err
@@ -505,12 +527,18 @@ func LoadGPU(r io.ReadSeeker) (*MaterialGPU, error) {
 				return nil, err
 			}
 
+			if err := fitsCount(r, uint64(block.Headers[i].TextureCount), binary.Size(TextureAttributes{})); err != nil {
+				return nil, err
+			}
 			textureAttrs := make([]TextureAttributes, block.Headers[i].TextureCount)
 			samplerAttrs := make([]SamplerAttributes, block.Headers[i].TextureCount)
 			if err := binary.Read(r, binary.LittleEndian, &textureAttrs); err != nil {
 				return nil, err
 			}
 			for j := range samplerAttrs {
+				if err := fitsCount(r, uint64(textureAttrs[j].SamplerParamCount), 16); err != nil {
+					return nil, err
+				}
 				samplerAttrs[j].Attributes = make([][2]uint64, textureAttrs[j].SamplerParamCount)
 				if err := binary.Read(r, binary.LittleEndian, &samplerAttrs[j].Attributes); err != nil {
 					return nil, err
@@ -599,4 +627,23 @@ func LoadGPU(r io.ReadSeeker) (*MaterialGPU, error) {
 		UnkOffset3: material.UnkOffset3,
 		UnkArray:   unkArray,
 	}, nil
+}
+
+// fitsCount reports an error unless count records of size bytes can still be read.
+func fitsCount(r io.ReadSeeker, count uint64, size int) error {
+	cur, err := r.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	end, err := r.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if _, err := r.Seek(cur, io.SeekStart); err != nil {
+		return err
+	}
+	if size > 0 && count > uint64(end-cur)/uint64(size) {
+		return fmt.Errorf("count %d does not fit in the remaining %d bytes", count, end-cur)
+	}
+	return nil
 }

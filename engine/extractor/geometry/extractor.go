@@ -1046,7 +1046,7 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 		for i := range 8 {
 			meshName = strings.TrimSuffix(meshName, fmt.Sprintf("_LOD%v", i+1))
 		}
-		if lodNames, ok := gameMeshes[meshName]; ok && !cfg.Model.IncludeLODS && lodNames[0] != groupName {
+		if lodNames, ok := gameMeshes[meshName]; ok && !cfg.Model.IncludeLODS && skipsLowerLOD(lodNames, groupName) {
 			continue
 		} else if ok {
 			lodValue = slices.Index(lodNames, groupName)
@@ -1419,4 +1419,11 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 	}
 
 	return nil
+}
+
+// skipsLowerLOD reports whether a mesh is a lower level of a listed mesh. A mesh
+// that is not in its list at all is kept: a unit without a game bone lists only
+// the shadow bone, and its main mesh must not be dropped for that.
+func skipsLowerLOD(lodNames []string, groupName string) bool {
+	return slices.Contains(lodNames, groupName) && lodNames[0] != groupName
 }

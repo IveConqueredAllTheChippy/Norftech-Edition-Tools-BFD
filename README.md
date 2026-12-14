@@ -59,7 +59,10 @@ This runs the tests that need nothing but Python. Two kinds of test **skip** unl
 ## Known limits
 
 - The Armour list comes from a table inside the engine and may not match your game build. When it does not, the panel says so.
+- Embedded skin and weapon paint tables reflect game version 8.0.0. Older builds may list variants that their local data does not contain.
+- The 8.0.0 material reader cannot read dynamic-decal usage from shader metadata.
 - Blender 4.5: a saved `.blend` can keep a few leftover bytes of the add-on's folder path inside a packed picture's record. Blender 4.5.17 writes memory it did not clear; Blender 5.2 does not. Nothing readable beyond that part of a path is written. If that matters to you, use Blender 5.2 or newer for files you share.
+- Blender keeps every model you import in memory (about 24 MB per model in our tests), and in Rendered or Material Preview view every texture is also loaded onto the graphics card, hidden models included. After many imports Blender can run slowly or stop. Delete models you are done with, and save the file before you load many.
 - Capes can be listed but not imported yet.
 - Very large models take a while: the panel says "Blender will pause for a few seconds…" while it builds them, and one model (the ICBM silo) asks for confirmation because it takes about 20 seconds.
 
@@ -73,10 +76,10 @@ This runs the tests that need nothing but Python. Two kinds of test **skip** unl
 
   The maintainer's GitHub profile:
 
-  [Boxofbiscuits97 on GitHub](https://github.com/Boxofbiscuits97)
+  [![Boxofbiscuits97 on GitHub](docs/maintainer-github-profile.png)](https://github.com/Boxofbiscuits97)
 - **Helldivers 2 armour shader:** original shader by @thejudsub, from The Helldivers Archive Discord server. The Filediver developers added camo patterns, dynamic decals, emissive and transparency. This add-on uses their version with further changes.
-- **Name lists:** Hellextractor by Xaymar, hd2-name-db by DTZxPorter, and the Helldivers 2 Hashlist by HW12Dev; and further names found by name guessing, by **[IveConqueredAllTheChippy](https://github.com/IveConqueredAllTheChippy), in `engine/hashes/norftech_names.txt` and `norftech_thinhashes.txt`. The other lists in `engine/hashes/` are Filediver's, merged with names this project already had.
-- **The crew** : Big 'enry; Wazza; Baz; Big Dave; Joff; Clive. IveConqueredAllTheChippy, set the goals, ran the tests on his own computer and made every decision.
+- **Name lists:** Hellextractor by Xaymar, hd2-name-db by DTZxPorter, and the Helldivers 2 Hashlist by HW12Dev; and further names found by name guessing, by **IveConqueredAllTheChippy** (`https://github.com/IveConqueredAllTheChippy/filediver_Norftech-Edition`), in `engine/hashes/norftech_names.txt` and `norftech_thinhashes.txt`. The other lists in `engine/hashes/` are Filediver's, merged with names this project already had.
+- **The crew** (role, pseudonym): Planner, Big 'enry; Writer, Wazza; Auditor, Baz; Researcher, Big Dave; Consolidator, Joff; HID, Clive. The owner, IveConqueredAllTheChippy, set the aims, ran the tests on his own computer and made every decision.
 
 *Helldivers 2 is a trademark of its owners. This project is not affiliated with or endorsed by them. It contains no game files, apart from 21 packed settings tables that upstream Filediver carries and builds into the engine (`engine/datalibrary/`). The add-on uses 9 of them: every model export loads them, and the armour list and the mount names fall back to them when your game's own tables can't be read.*
 

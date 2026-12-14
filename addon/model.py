@@ -5,7 +5,7 @@ import hashlib
 
 import bpy
 
-from . import armour, building, engine
+from . import armour, building, engine, gltf_guard
 
 
 COLLECTIONS = ("objects", "collections", "meshes", "curves", "armatures", "cameras",
@@ -17,12 +17,16 @@ class ModelImport:
         self.created = {name: set() for name in COLLECTIONS}
         self.without_bake_uvs = 0
         self.missing_textures = bool(data.get("missing_textures"))
+        self.table_warnings = [str(line) for line in data.get("warnings", [])[:5]]
         self.progress = ""
         self.steps = self.build(folder, data)
 
     def build(self, folder, data):
         if bpy.context.object and bpy.context.object.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
+        note = gltf_guard.repair_gltf_output_group()
+        if note:
+            print(f"[Norftech BFD] {note}")
         existing_objects = set(bpy.data.objects)
         imported = bpy.ops.import_scene.gltf(
             filepath=str(folder / "model.glb"), disable_bone_shape=True,
@@ -107,6 +111,7 @@ class ModelImport:
                 bpy.data.node_groups.remove(tree)
 
     def warnings(self):
+        yield from self.table_warnings
         if self.missing_textures:
             yield "This game build lacks a picture this model needs. Its colours will be off."
         if self.without_bake_uvs:

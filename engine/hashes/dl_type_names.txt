@@ -6737,3 +6737,9 @@ ObjectiveOilRigMarkerType
 RemovalType
 ShowInUiMode
 WeaponHeatUnitType
+GenerationVariationClearingSettings
+GenerationVariationSettings
+LevelGenerationTagContainer
+SubRegionOverrideType
+WeaponAmmoPoolType
+WeaponFunctionOverrides

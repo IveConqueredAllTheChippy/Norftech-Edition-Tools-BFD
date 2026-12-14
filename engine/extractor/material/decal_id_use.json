@@ -1,0 +1,16 @@
+{
+  "decal_id_used": {
+    "0x14fe61890edc2c32": false,
+    "0x43865ef50d88395e": false,
+    "0x6b9f33361b025760": false,
+    "0x816ad0c293a4dbbb": false,
+    "0xad3e96efd0f7deca": false,
+    "0xb2e46870a0dd5fb2": false,
+    "0xb517ae22eafc19a5": false,
+    "0xd122f1632fbf9d0f": false,
+    "0xdafef1303e987a57": true,
+    "0xe43e913ef5511553": true,
+    "0xf5ebd93181fdf00c": false
+  },
+  "source": "7.2.3 (archived build 2026-11-11), shader reflection data"
+}

@@ -20,6 +20,7 @@ SOURCE_FILES = {
     "addon/blender_manifest.toml": "blender_manifest.toml",
     "addon/engine.py": "engine.py",
     "addon/building.py": "building.py",
+    "addon/gltf_guard.py": "gltf_guard.py",
     "addon/model.py": "model.py",
     "addon/panel.py": "panel.py",
     "addon/search.py": "search.py",
