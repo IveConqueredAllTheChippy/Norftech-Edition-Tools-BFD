@@ -11,13 +11,12 @@
 # Shader bundled with filediver with permission from @thejudsub
 # Norftech prepares shared node trees, uses manifest dimensions, and copies bake UVs in bulk.
 
-import hashlib
-import json
 from pathlib import Path
 
 import bpy
 import numpy as np
 
+from . import material_key
 from .shaders import load_template
 from .textures import load_packed_texture
 
@@ -103,7 +102,7 @@ def apply_armour(materials, recipes, folder):
                 (item["use"], item["sha256"], item["width"], item["height"], item["layers"])
                 for item in recipe["textures"]
             )]
-            signature = hashlib.sha256(json.dumps(signature_data, sort_keys=True).encode()).hexdigest()
+            signature = material_key.key(signature_data)
             reused = materials_by_recipe.get(signature)
             if reused is not None:
                 old.user_remap(reused)

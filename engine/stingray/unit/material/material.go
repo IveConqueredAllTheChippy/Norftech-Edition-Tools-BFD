@@ -642,8 +642,14 @@ func fitsCount(r io.ReadSeeker, count uint64, size int) error {
 	if _, err := r.Seek(cur, io.SeekStart); err != nil {
 		return err
 	}
-	if size > 0 && count > uint64(end-cur)/uint64(size) {
-		return fmt.Errorf("count %d does not fit in the remaining %d bytes", count, end-cur)
+	// A reader that sits at or past its end (an offset from the file can put it there) has nothing left: end-cur must
+	// not wrap round into a huge number.
+	var left uint64
+	if end > cur {
+		left = uint64(end - cur)
+	}
+	if size > 0 && count > left/uint64(size) {
+		return fmt.Errorf("count %d does not fit in the remaining %d bytes", count, left)
 	}
 	return nil
 }

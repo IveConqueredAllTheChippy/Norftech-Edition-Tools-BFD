@@ -21,3 +21,5 @@ This page records where the code and data in this repository came from, and on w
 | Building shader | `addon/building.py`, `addon/shaders/building.blend` | Filediver building loader and shader library | Adapted from Filediver, BSD-3-Clause | `4ecdc30694b1` | n/a | Filediver contributors |
 
 Parts not listed in the table were written for this project.
+
+The 'Import all LODs' option and its `_lod<n>` naming follow HD2SDK Community Edition's 'Import LODs' option (https://github.com/Boxofbiscuits97/HD2SDK-CommunityEdition, commit `464acd1ec38d`); no code was copied.

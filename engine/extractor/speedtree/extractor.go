@@ -338,7 +338,7 @@ func ConvertOpts(ctx *extractor.Context, imgOpts *extr_material.ImageOptions, gl
 	doc.Scenes[0].Nodes = append(doc.Scenes[0].Nodes, parent)
 	indexDefToAccessor := make(map[int]*gltf.Accessor)
 	for idx, indexDef := range treeInfo.IndexDefinitions {
-		if idx > 0 && !cfg.Model.IncludeLODS {
+		if idx > 0 && !cfg.Model.IncludeLODS && !cfg.Model.AllLODLevels {
 			continue
 		}
 		layout := unit.MeshLayout{
@@ -383,11 +383,17 @@ func ConvertOpts(ctx *extractor.Context, imgOpts *extr_material.ImageOptions, gl
 		lod := ""
 		if idx > 0 {
 			lod = fmt.Sprintf("_LOD%v", idx)
+			if cfg.Model.AllLODLevels {
+				lod = fmt.Sprintf("_lod%d", idx)
+			}
 		}
 		doc.Nodes = append(doc.Nodes, &gltf.Node{
 			Name: fmt.Sprintf("%v%v", treeName, lod),
 			Mesh: gltf.Index(uint32(len(doc.Meshes) - 1)),
 		})
+		if cfg.Model.AllLODLevels {
+			doc.Nodes[len(doc.Nodes)-1].Extras = map[string]any{"sdk_lod": idx}
+		}
 		doc.Nodes[parent].Children = append(doc.Nodes[parent].Children, uint32(len(doc.Nodes)-1))
 	}
 

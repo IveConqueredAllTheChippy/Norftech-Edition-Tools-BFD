@@ -1,0 +1,8 @@
+# Units known to be slow: drawn only on a click, whatever order a cache fills in (spec 16, P-3).
+# One 16-digit hash per line; a name after it is for people. Hashes not in a build are ignored.
+# The owner's curated list of big models goes into this same file.
+48d71ca5d261c852 cyborg_organic_assembly_site (1.9 GB peak on Linux, H6)
+b1d938c07e30c5db icbm_silo (1.7 s from a cold start, H6)
+01efb1d3e2e26784 (1.0 s load, 596 MB, H6)
+01db7da687bac2d1 (1.1 s load, H6)
+02d9fb91b5318963 (1.0 s load, H6)

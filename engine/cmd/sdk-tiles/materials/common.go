@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Ported from the Norftech edition of Filediver at f29fef015716 (cmd/filediver-gui/widgets/previews/materials), whose files derive from
+// Filediver (BSD-3-Clause, Filediver contributors) with changes by IveConqueredAllTheChippy.
+// BSD-3-Clause is the licence he chose for this reuse; see FORK.md.
+
+package materials
+
+import (
+	"embed"
+	"encoding/binary"
+	"fmt"
+
+	"github.com/go-gl/gl/v4.3-core/gl"
+	"github.com/xypwn/filediver/cmd/sdk-tiles/glutils"
+	"github.com/xypwn/filediver/stingray"
+)
+
+//go:embed shaders/*
+var unitPreviewShaderCode embed.FS
+
+// Basic uniforms all shaders use
+var baseUniforms = []string{
+	"model",
+	"view",
+	"projection",
+	"viewPosition",
+}
+
+type shaderCacheEntry struct {
+	program uint32
+	users   int
+}
+
+var shaderCache map[string]shaderCacheEntry
+
+func setupTexture(textureID, target uint32, filter int32) {
+	gl.BindTexture(target, textureID)
+	gl.TexParameteri(target, gl.TEXTURE_WRAP_S, gl.REPEAT)
+	gl.TexParameteri(target, gl.TEXTURE_WRAP_T, gl.REPEAT)
+	var minFilter int32 = gl.LINEAR_MIPMAP_NEAREST
+	if filter == gl.NEAREST {
+		minFilter = gl.NEAREST_MIPMAP_NEAREST
+	}
+	gl.TexParameteri(target, gl.TEXTURE_MIN_FILTER, minFilter)
+	gl.TexParameteri(target, gl.TEXTURE_MAG_FILTER, filter)
+	gl.PixelStorei(gl.UNPACK_ROW_LENGTH, 0)
+	gl.BindTexture(target, 0)
+}
+
+func uploadStingrayTexture(textureID uint32, target uint32, data textureData) error {
+	if target == gl.TEXTURE_BUFFER {
+		gl.BindBuffer(target, data.Buffer)
+	}
+	gl.BindTexture(target, textureID)
+	if data.Swizzles != nil {
+		gl.TextureParameterIuiv(textureID, gl.TEXTURE_SWIZZLE_RGBA, &data.Swizzles[0])
+	}
+	if target == gl.TEXTURE_2D {
+		gl.TexImage2D(target, 0, data.InternalFormat, int32(data.Bounds.Dx()), int32(data.Bounds.Dy()), 0, data.Format, data.Type, gl.Ptr(data.Data))
+		gl.GenerateMipmap(target)
+	} else if target == gl.TEXTURE_2D_ARRAY {
+		gl.TexImage3D(target, 0, data.InternalFormat, int32(data.Bounds.Dx()), int32(data.Bounds.Dy()), data.Depth, 0, data.Format, data.Type, gl.Ptr(data.Data))
+		gl.GenerateMipmap(target)
+	} else if target == gl.TEXTURE_BUFFER {
+		gl.TexBuffer(target, data.Format, textureID)
+	}
+	gl.BindTexture(target, 0)
+	return nil
+}
+
+// NOTE(xypwn): We do at most ~10 lookups once per frame,
+// so it should be fine to store this in a string map.
+type Uniforms struct {
+	locations map[string]int32
+	types     map[string]glutils.GLType
+}
+
+func (uniforms *Uniforms) generate(program uint32) {
+	if uniforms.locations == nil {
+		uniforms.locations = make(map[string]int32)
+		uniforms.types = make(map[string]glutils.GLType)
+	}
+	var numUniforms int32
+	gl.GetProgramiv(program, gl.ACTIVE_UNIFORMS, &numUniforms)
+	for index := range numUniforms {
+		var nameBuf [64]byte
+		var nameLen, uniformSize int32
+		var uniformType uint32
+		gl.GetActiveUniform(program, uint32(index), 64, &nameLen, &uniformSize, &uniformType, &nameBuf[0])
+		name := string(nameBuf[:nameLen])
+		cStr, free := gl.Strs(name + "\x00")
+		loc := gl.GetUniformLocation(program, *cStr)
+		free()
+
+		uniforms.locations[name] = loc
+		uniforms.types[name] = glutils.GLType(uniformType)
+	}
+}
+
+type UniformBlock struct {
+	name           string
+	ubo            uint32
+	binding        uint32
+	uniformOffsets map[string]int32
+	uniformTypes   map[string]glutils.GLType
+	defaultValues  map[string][]uint8
+	currentValues  map[string][]uint8
+}
+
+func (block *UniformBlock) generate(program uint32, name string) {
+	block.uniformOffsets = make(map[string]int32)
+	block.uniformTypes = make(map[string]glutils.GLType)
+	block.defaultValues = make(map[string][]uint8)
+	block.currentValues = make(map[string][]uint8)
+	block.name = name
+
+	cStr, free := gl.Strs(name + "\x00")
+	blockIdx := gl.GetProgramResourceIndex(program, gl.UNIFORM_BLOCK, *cStr)
+	free()
+
+	if blockIdx == gl.INVALID_INDEX {
+		return
+	}
+
+	var size int32
+	gl.GetActiveUniformBlockiv(program, blockIdx, gl.UNIFORM_BLOCK_DATA_SIZE, &size)
+
+	var numUniforms int32 = 0
+	blockProperties := []uint32{gl.NUM_ACTIVE_VARIABLES}
+	gl.GetProgramResourceiv(program, gl.UNIFORM_BLOCK, blockIdx, 1, &blockProperties[0], 1, nil, &numUniforms)
+
+	fmt.Printf("Uniform block has %v uniforms\n", numUniforms)
+	if numUniforms == 0 {
+		return
+	}
+
+	activeUniforms := []uint32{gl.ACTIVE_VARIABLES}
+	blockUniforms := make([]int32, numUniforms)
+	gl.GetProgramResourceiv(program, gl.UNIFORM_BLOCK, blockIdx, 1, &activeUniforms[0], numUniforms, nil, &blockUniforms[0])
+
+	for uniformIdx := range numUniforms {
+		uniformInfo := make([]int32, 4)
+		uniformProperties := []uint32{gl.NAME_LENGTH, gl.TYPE, gl.ARRAY_SIZE, gl.OFFSET}
+		gl.GetProgramResourceiv(program, gl.UNIFORM, uint32(blockUniforms[uniformIdx]), 4, &uniformProperties[0], 4, nil, &uniformInfo[0])
+
+		buf := make([]uint8, uniformInfo[0])
+		gl.GetProgramResourceName(program, gl.UNIFORM, uint32(blockUniforms[uniformIdx]), int32(len(buf)), nil, &buf[0])
+
+		uniformName := string(buf[:len(buf)-1])
+		uniformType := glutils.GLType(uniformInfo[1])
+		fmt.Printf("block uniform %v: offset %v type %v array size %v\n", uniformName, uniformInfo[3], uniformType.String(), uniformInfo[2])
+		block.uniformOffsets[uniformName] = uniformInfo[3]
+		block.uniformTypes[uniformName] = uniformType
+		block.defaultValues[uniformName] = make([]uint8, max(1, uniformInfo[2])*int32(uniformType.Size()))
+		block.currentValues[uniformName] = make([]uint8, max(1, uniformInfo[2])*int32(uniformType.Size()))
+	}
+
+	gl.GenBuffers(1, &block.ubo)
+	gl.BindBuffer(gl.UNIFORM_BUFFER, block.ubo)
+	gl.BufferData(gl.UNIFORM_BUFFER, int(size), gl.Ptr(make([]byte, size)), gl.STATIC_DRAW)
+	gl.BindBuffer(gl.UNIFORM_BUFFER, 0)
+	fmt.Printf("Uniform block id: %v\n", block.ubo)
+}
+
+// Data must be a slice or ptr
+func (block *UniformBlock) Set(name string, data any) {
+	offset, contains := block.uniformOffsets[name]
+	if !contains || binary.Size(data) > len(block.currentValues[name]) {
+		return
+	}
+	gl.BindBuffer(gl.UNIFORM_BUFFER, block.ubo)
+	gl.BufferSubData(gl.UNIFORM_BUFFER, int(offset), binary.Size(data), gl.Ptr(data))
+	gl.BindBuffer(gl.UNIFORM_BUFFER, 0)
+	if _, err := binary.Encode(block.currentValues[name], binary.LittleEndian, data); err != nil {
+		fmt.Printf("[error] current value for %v could not be encoded: %v\n", name, err)
+	}
+}
+
+func (block *UniformBlock) Reset(name string) {
+	data, contains := block.defaultValues[name]
+	if !contains {
+		return
+	}
+	block.Set(name, data)
+}
+
+// Data must be a slice
+func (block *UniformBlock) SetDefault(name string, data any) {
+	_, contains := block.defaultValues[name]
+	if !contains {
+		return
+	}
+	if _, err := binary.Encode(block.defaultValues[name], binary.LittleEndian, data); err != nil {
+		fmt.Printf("[error] default value for %v could not be encoded: %v\n", name, err)
+	}
+}
+
+func (block *UniformBlock) get(name string, outData any) {
+	data, contains := block.currentValues[name]
+	if !contains {
+		return
+	}
+	binary.Decode(data, binary.LittleEndian, outData)
+}
+
+type Texture struct {
+	id               uint32
+	target           uint32
+	name             stingray.Hash
+	override         stingray.FileID
+	previousOverride stingray.FileID
+	slot             string
+	created          bool
+	loaded           bool
+	// fork: acquired is set once this texture holds a reference in the texture cache;
+	// release gives back only a reference it holds (see release).
+	acquired     bool
+	defaultColor []byte
+	filter       uint32
+}
+
+func (texture *Texture) release(textureCache *glutils.TextureCache) {
+	if texture.name.Value == 0x0 {
+		gl.DeleteTextures(1, &texture.id)
+		return
+	}
+	// fork: release only a reference this texture took. Releasing one it never acquired
+	// (a material reloaded before it was finalized, e.g. by the archive filter's LUT reapply)
+	// took a reference away from other materials; shared textures such as the IBL lookup
+	// then reached zero, were swept and came back empty: every model black until restart.
+	if !texture.acquired {
+		return
+	}
+	texture.acquired = false
+	textureCache.Release(texture.previousOverride, texture.target)
+}
+
+func NewTexture(name stingray.Hash, override stingray.FileID, target, filter uint32, slot string, created, loaded bool) Texture {
+	return Texture{
+		id:       0,
+		name:     name,
+		override: override,
+		target:   target,
+		slot:     slot,
+		created:  created,
+		loaded:   loaded,
+		filter:   filter,
+	}
+}
+
+type Material interface {
+	Delete(*glutils.TextureCache)
+	Generate() error
+	ID() stingray.FileID
+	AddTexture(Texture)
+	ReleaseTextures(*glutils.TextureCache)
+	SetUniform(string, int32, any) error
+	GetUniform(string) int32
+	SetOverride(stingray.FileID)
+	GetOverride() stingray.FileID
+	Name() string
+	Shown() bool
+	SetShown(bool)
+	InitSettings(map[stingray.ThinHash][]float32, func(stingray.ThinHash) string)
+	Use() bool
+	Program() uint32
+	Textures() []Texture
+}
+
+// Info returns the texture's slot, name hash, GL id and target (read-only view for debug tools).
+func (texture Texture) Info() (slot string, name stingray.Hash, id, target uint32) {
+	return texture.slot, texture.name, texture.id, texture.target
+}

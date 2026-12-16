@@ -34,6 +34,8 @@ class ModelImport:
         if imported != {"FINISHED"}:
             raise engine.EngineError("Blender could not import the exported GLB")
         imported_objects = set(bpy.data.objects) - existing_objects
+        if data.get("all_lod_levels"):
+            group_detail_levels(bpy.context, imported_objects)
         for obj in bpy.context.selected_objects:
             obj.select_set(False)
         view_layer = bpy.context.view_layer
@@ -144,6 +146,36 @@ class ModelImport:
             item for name in COLLECTIONS
             for item in self.created[name] & set(getattr(bpy.data, name))
         })
+
+def group_detail_levels(context, objects):
+    """Keep the imported rig in place and group only its mesh objects by level."""
+    by_level = {}
+    for obj in objects:
+        if obj.type == "MESH":
+            level = obj.get("sdk_lod", 0)
+            by_level.setdefault(level, []).append(obj)
+    if not by_level:
+        return
+    parent = context.view_layer.active_layer_collection.collection
+    imported = bpy.data.collections.new("Model LODs")
+    parent.children.link(imported)
+    hidden = []
+    for level, meshes in sorted(by_level.items()):
+        collection = bpy.data.collections.new(f"LOD{level}")
+        imported.children.link(collection)
+        if level > 0:
+            collection.hide_render = True
+            hidden.append(collection.name)
+        for obj in meshes:
+            previous = tuple(obj.users_collection)
+            collection.objects.link(obj)
+            for original in previous:
+                original.objects.unlink(obj)
+    context.view_layer.update()
+    layers = context.view_layer.active_layer_collection.children[imported.name]
+    for name in hidden:
+        layers.children[name].hide_viewport = True
+
 
 def image_key(image):
     return image["norftech_sha256"], image.colorspace_settings.name, image.alpha_mode

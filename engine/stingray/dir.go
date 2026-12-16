@@ -34,6 +34,22 @@ func (f FileInfo) Exists(typ DataType) bool {
 	return f.Files[typ].Exists()
 }
 
+// FirstArchive is the archive whose look a unit is drawn and imported with: the first of the archives that hold it,
+// in sorted order (the catalogue's `look_archive`; 16 hex digits sort as the numbers do). ok is false if no archive
+// holds it.
+func FirstArchive(copies []FileInfo) (Hash, bool) {
+	if len(copies) == 0 {
+		return Hash{}, false
+	}
+	best := copies[0].ArchiveID
+	for _, c := range copies[1:] {
+		if c.ArchiveID.Cmp(best) < 0 {
+			best = c.ArchiveID
+		}
+	}
+	return best, true
+}
+
 // DataDir represents the collection of game files.
 type DataDir struct {
 	// Base directory path

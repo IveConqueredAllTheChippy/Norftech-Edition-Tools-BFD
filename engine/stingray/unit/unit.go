@@ -621,6 +621,10 @@ func loadMesh(gpuR io.ReadSeeker, info MeshInfo, layout MeshLayout) (Mesh, error
 	totalVertices := 0
 	totalIndices := 0
 	for _, group := range info.Groups {
+		// A group's vertex count comes from game data and sizes the arrays below: it cannot exceed what the GPU data holds.
+		if err := fitsInData(gpuR, uint64(group.NumVertices), int(max(layout.VertexStride, 1))); err != nil {
+			return Mesh{}, fmt.Errorf("mesh vertices: %w", err)
+		}
 		totalVertices += int(group.NumVertices)
 		totalIndices += int(group.NumIndices)
 	}
@@ -788,13 +792,19 @@ func loadMesh(gpuR io.ReadSeeker, info MeshInfo, layout MeshLayout) (Mesh, error
 	}
 	mesh.Indices = make([][]uint32, len(info.Groups))
 	for grp, group := range info.Groups {
-		mesh.Indices[grp] = make([]uint32, 0, group.NumIndices)
+		if layout.NumIndices == 0 {
+			return Mesh{}, fmt.Errorf("mesh layout has no indices")
+		}
 		indexStride := layout.IndicesSize / layout.NumIndices
 		offset := layout.IndexOffset +
 			group.IndexOffset*indexStride
 		if _, err := gpuR.Seek(int64(offset), io.SeekStart); err != nil {
 			return Mesh{}, err
 		}
+		if err := fitsCount(gpuR, uint64(group.NumIndices), int(indexStride)); err != nil {
+			return Mesh{}, fmt.Errorf("mesh indices: %w", err)
+		}
+		mesh.Indices[grp] = make([]uint32, 0, group.NumIndices)
 		for i := uint32(0); i < group.NumIndices; i++ {
 			var val uint32
 			switch indexStride {
@@ -932,6 +942,9 @@ func LoadInfo(mainR io.ReadSeeker) (*Info, error) {
 		if err := binary.Read(mainR, binary.LittleEndian, &count); err != nil {
 			return nil, err
 		}
+		if err := fitsCount(mainR, uint64(count), 4); err != nil {
+			return nil, fmt.Errorf("LOD group list: %w", err)
+		}
 		lodGroupOffsets := make([]uint32, count)
 		for i := range lodGroupOffsets {
 			if err := binary.Read(mainR, binary.LittleEndian, &lodGroupOffsets[i]); err != nil {
@@ -958,6 +971,12 @@ func LoadInfo(mainR io.ReadSeeker) (*Info, error) {
 			// if err := binary.Read(mainR, binary.LittleEndian, &otherCount); err != nil {
 			// 	return nil, err
 			// }
+			if err := fitsCount(mainR, uint64(entryCount), 4); err != nil {
+				return nil, fmt.Errorf("LOD entry list: %w", err)
+			}
+			if err := fitsCount(mainR, uint64(footerCount), 4); err != nil {
+				return nil, fmt.Errorf("LOD footer list: %w", err)
+			}
 			entryOffsets := make([]uint32, entryCount)
 			for j := range entryOffsets {
 				if err := binary.Read(mainR, binary.LittleEndian, &entryOffsets[j]); err != nil {
@@ -987,6 +1006,9 @@ func LoadInfo(mainR io.ReadSeeker) (*Info, error) {
 				var count uint32
 				if err := binary.Read(mainR, binary.LittleEndian, &count); err != nil {
 					return nil, err
+				}
+				if err := fitsCount(mainR, uint64(count), 4); err != nil {
+					return nil, fmt.Errorf("LOD entry indices: %w", err)
 				}
 				data := make([]uint32, count)
 				for k := range data {
@@ -1425,4 +1447,46 @@ func (l *MeshLayout) FixLaunchBuildFormats() {
 	if changed && fixed.itemsSize() == int(fixed.VertexStride) {
 		*l = fixed
 	}
+}
+
+// fitsCount reports an error unless count records of size bytes can still be read from r. The counts it guards come
+// from game data and size allocations; a Go out-of-memory cannot be recovered.
+func fitsCount(r io.ReadSeeker, count uint64, size int) error {
+	cur, err := r.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	end, err := r.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if _, err := r.Seek(cur, io.SeekStart); err != nil {
+		return err
+	}
+	// A reader that sits at or past its end (an offset from the file can put it there) has nothing left: end-cur must
+	// not wrap round into a huge number.
+	var left uint64
+	if end > cur {
+		left = uint64(end - cur)
+	}
+	if size > 0 && count > left/uint64(size) {
+		return fmt.Errorf("count %d does not fit in the remaining %d bytes", count, left)
+	}
+	return nil
+}
+
+// fitsInData is fitsCount from the start of r: count records of size bytes cannot be more than r holds in all.
+func fitsInData(r io.ReadSeeker, count uint64, size int) error {
+	cur, err := r.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	err = fitsCount(r, count, size)
+	if _, e := r.Seek(cur, io.SeekStart); e != nil && err == nil {
+		err = e
+	}
+	return err
 }

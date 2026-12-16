@@ -1,11 +1,10 @@
 """Building shader adapted from Filediver contributors, BSD-3-Clause."""
 
-import hashlib
-import json
 from pathlib import Path
 
 import bpy
 
+from . import material_key
 from .shaders import load_template
 from .textures import load_packed_texture
 
@@ -54,9 +53,9 @@ def apply_building(materials, recipes, folder):
         for old in materials:
             recipe = recipes[old["sdk_material"]]
             settings = recipe["settings"]
-            signature = hashlib.sha256(json.dumps([
+            signature = material_key.key([
                 settings, [(item["use"], item["sha256"]) for item in recipe["textures"]]
-            ], sort_keys=True).encode()).hexdigest()
+            ])
             # Switch layer-1 slots first. Layer 0 also receives users without an object slot.
             for layer, slots in sorted(decal_layer_groups(old, settings).items(), reverse=True):
                 if layer == 0 and not old.users:

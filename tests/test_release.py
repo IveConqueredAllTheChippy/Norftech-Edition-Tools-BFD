@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -6,9 +7,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
+SPEC = importlib.util.spec_from_file_location("release", TOOLS / "release.py")
+release = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
@@ -19,10 +24,8 @@ class ReleaseTests(unittest.TestCase):
             tools.mkdir()
             script = tools / "release.py"
             shutil.copyfile(TOOLS / script.name, script)
-            for name in ("__init__.py", "armour.py", "blender_manifest.toml", "engine.py", "building.py",
-                         "gltf_guard.py", "model.py", "panel.py", "search.py", "textures.py", "shaders.py",
-                         "shaders/armour.blend", "shaders/building.blend"):
-                path = root / "addon" / name
+            for name in release.SOURCE_FILES:
+                path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'version = "9.9.9"\n' if name.endswith(".toml") else b"")
             pin = {"engine_tree_sha256": "0" * 64, "go": "go0", "sha256": {}}
@@ -60,11 +63,6 @@ class ReleaseTests(unittest.TestCase):
                 check_failure("Add-on files differ from the release list: addon/extra.py")
 
     def test_compiled_files_do_not_stop_the_build(self):
-        sys.path.insert(0, str(TOOLS))
-        try:
-            import release
-        finally:
-            sys.path.remove(str(TOOLS))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name in release.SOURCE_FILES:
@@ -75,3 +73,28 @@ class ReleaseTests(unittest.TestCase):
             cache.mkdir()
             (cache / "search.cpython-313.pyc").write_bytes(b"")
             release.check_source(root)
+
+    def test_mismatched_tile_helper_prevents_packaging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "addon" / "blender_manifest.toml"
+            manifest.parent.mkdir()
+            manifest.write_text('version = "9.9.9"\n', encoding="utf-8")
+            pin = {
+                "go": "go1.25.4",
+                "engine_tree_sha256": "tree",
+                "sha256": {"linux": "engine-linux", "windows": "engine-windows"},
+                "tiles_sha256": {"linux": "tiles-linux", "windows": "tiles-windows"},
+            }
+            (root / "engine-pin.json").write_text(json.dumps(pin), encoding="utf-8")
+            changed = {**pin, "tiles_sha256": {**pin["tiles_sha256"], "windows": "changed"}}
+            with (
+                patch.object(sys, "argv", ["release.py", "--out", directory]),
+                patch.object(release, "ROOT", root),
+                patch.object(release, "check_source"),
+                patch.object(release, "build", return_value=({}, changed)),
+                patch.object(release, "write_zip") as write_zip,
+            ):
+                with self.assertRaisesRegex(ValueError, "Built tile helper checksums differ"):
+                    release.main()
+                write_zip.assert_not_called()

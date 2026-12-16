@@ -1558,6 +1558,17 @@ func AddMaterial(ctx *extractor.Context, mat *material.Material, doc *gltf.Docum
 		}
 	}
 
+	gray, hasGray := mat.Textures[stingray.Sum("grayscale").Thin()]
+	skinLUT, hasSkinLUT := mat.Textures[stingray.Sum("Lut_Texture").Thin()]
+	if ctx.UnknownMeshDetail() && baseColorTexture == nil && hasGray && hasSkinLUT {
+		index, err := writeCharacterSkin(ctx, doc, gray, skinLUT, origImgOpts)
+		if err != nil {
+			ctx.Warnf("character skin: %v", err)
+		} else {
+			baseColorTexture = &gltf.TextureInfo{Index: index}
+		}
+	}
+
 	materialSettingsAndTextures := make(map[string]interface{})
 	for usage, texIdx := range usedTextures {
 		materialSettingsAndTextures[usage] = texIdx

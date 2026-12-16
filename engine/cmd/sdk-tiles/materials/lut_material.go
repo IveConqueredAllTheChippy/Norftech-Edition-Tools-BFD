@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Ported from the Norftech edition of Filediver at f29fef015716 (cmd/filediver-gui/widgets/previews/materials), whose files derive from
+// Filediver (BSD-3-Clause, Filediver contributors) with changes by IveConqueredAllTheChippy.
+// BSD-3-Clause is the licence he chose for this reuse; see FORK.md.
+
+package materials
+
+import (
+	"maps"
+
+	"github.com/xypwn/filediver/stingray"
+	"github.com/xypwn/filediver/stingray/unit/material"
+)
+
+// Textures used by the lut fragment shader
+var lutTextureNames = []string{
+	"decal_sheet",
+	"composite_array",
+	"customization_camo_tiler_array",
+	"customization_material_detail_tiler_array",
+	"pattern_lut",
+	"base_data",
+	"material_lut",
+	"pattern_masks_array",
+	"id_masks_array",
+	"ibl_brdf_lut",
+}
+
+var lutShaderSources = []string{
+	"shaders/object.vert",
+	"shaders/object.geom",
+	"shaders/lut.frag",
+}
+
+type LutMaterial struct {
+	*BaseMaterial
+}
+
+func isLutMaterial(mat *material.Material) bool {
+	if mat == nil {
+		return false
+	}
+	_, containsIdMasks := mat.Textures[stingray.Sum("id_masks_array").Thin()]
+	_, containsMaterialLut := mat.Textures[stingray.Sum("material_lut").Thin()]
+	return containsIdMasks && containsMaterialLut
+}
+
+func NewLutMaterial(id stingray.FileID, name string, shown bool) *LutMaterial {
+	return &LutMaterial{
+		BaseMaterial: &BaseMaterial{
+			id:       id.Name,
+			override: id,
+			name:     name,
+			shown:    shown,
+		},
+	}
+}
+
+func (mat *LutMaterial) Generate() error {
+	return mat.generate(
+		lutShaderSources,
+		0,
+		append(baseUniforms, lutTextureNames...),
+	)
+}
+
+func (ml *MaterialManager) updateLutMaterial(material *LutMaterial, mat *material.Material) {
+	// Wait for the shared detail texture array before the material is finalized. The Model
+	// Grid renders its first tiles right after start-up, while the array is still decoding;
+	// those materials got the placeholder instead (see uploadMaterialDetailer).
+	ml.WaitMaterialDetailer()
+
+	originalTextures := maps.Clone(mat.Textures)
+
+	slot := "customization_material_detail_tiler_array"
+	materialDetailerHash := stingray.Sum("content/art_shared/textures/customization/material_library/detail_tilers/customization_detail_tiler_array")
+	mat.Textures[stingray.Sum(slot).Thin()] = materialDetailerHash
+
+	if _, contains := mat.Textures[stingray.Sum("pattern_lut").Thin()]; !contains {
+		mat.Textures[stingray.Sum("pattern_lut").Thin()] = stingray.Hash{Value: 0xcf0cc31b981786c9}
+	}
+
+	// fork: capes (see lut.frag getCapeLutRow)
+	capeMask := uint32(0)
+	if _, contains := originalTextures[stingray.Sum("cape_lut").Thin()]; contains {
+		capeMask = 1
+	}
+
+	transparentLut := int32(0)
+	if mat.BaseMaterial.Value == 0x8e7efcdf45ac19cf {
+		transparentLut = 1
+	}
+
+	ml.setupMaterialCommon(lutTextureNames, material, mat)
+
+	for _, block := range material.uniformBlocks {
+		if _, contains := block.uniformOffsets["seed"]; contains {
+			block.Set("seed", &seed)
+			block.SetDefault("seed", &seed)
+		}
+		if _, contains := block.uniformOffsets["use_decals"]; contains {
+			val, contains := originalTextures[stingray.Sum("decal_sheet").Thin()]
+			hasValue := val.Value != 0x0
+			useDecals := uint32(0)
+			if (contains || hasValue) && capeMask == 0 {
+				// fork: a cape's decal_sheet is the emblem atlas for its cape_lut icon
+				// layers, not an armour decal; drawn as one it browned the whole cape.
+				useDecals = 1
+			}
+			block.Set("use_decals", &useDecals)
+			block.SetDefault("use_decals", &useDecals)
+		}
+		if _, contains := block.uniformOffsets["cape_mask"]; contains {
+			block.Set("cape_mask", &capeMask)
+			block.SetDefault("cape_mask", &capeMask)
+		}
+		if _, contains := block.uniformOffsets["transparent_lut"]; contains {
+			block.Set("transparent_lut", &transparentLut)
+			block.SetDefault("transparent_lut", &transparentLut)
+		}
+	}
+
+	ml.HandleGlobalBlocks(material.BaseMaterial)
+}
+
+var _ Material = &LutMaterial{}

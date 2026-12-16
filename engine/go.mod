@@ -8,6 +8,8 @@ require (
 	github.com/expr-lang/expr v1.17.8
 	github.com/go-audio/audio v1.0.0
 	github.com/go-audio/wav v1.1.0
+	github.com/AllenDang/cimgui-go v1.6.2-0.20261113225943-56e82f892faf
+	github.com/go-gl/gl v0.0.0-20231021071112-07e5d0ea2e71
 	github.com/go-gl/mathgl v1.2.0
 	github.com/gobwas/glob v0.2.3
 	github.com/hellflame/argparse v1.12.2

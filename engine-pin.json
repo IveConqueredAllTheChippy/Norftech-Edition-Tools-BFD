@@ -1,8 +1,12 @@
 {
-  "engine_tree_sha256": "213dde0781f91bf8d1049fbb3d2cfaf260af4d8c8b2e2089ed1c2ee2ecbe2ac2",
   "go": "go1.25.4",
+  "engine_tree_sha256": "8ebe8c76a2b618719746156a4fb91dc46d1c9f845e810c508a96b401cde8d050",
   "sha256": {
-    "linux": "b81712d47b1383e11a217b33d074f2306f58c9a3e02ee082edde56f7b8ffc36b",
-    "windows": "7dbe908b19766d9639b0aa20bbfc0aab1b1e7b1bc6d6b77fce3e71bda15b8866"
+    "linux": "6860934f71609b80bf8f6377d4472110f265ae2c0bb7989c51b38289d5c1944f",
+    "windows": "f42a4e0f27ac27b121fd7f0225f0392f39e69406310fc6749a1680c503c5d086"
+  },
+  "tiles_sha256": {
+    "linux": "45c6b50199d2ec0d55e96e770c5ca34afc03c70ce34783db0788ee944ddd2248",
+    "windows": "f4e86657655583f10640fd4655933bed1b33ea4aa56d791542be4ad8ac36b4de"
   }
 }

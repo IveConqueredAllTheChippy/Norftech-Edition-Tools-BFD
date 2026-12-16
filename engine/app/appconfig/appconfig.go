@@ -85,6 +85,7 @@ type Config struct {
 	} `cfg:"tags=t:material help='see unit options'"`
 	Model struct {
 		Format                    string `cfg:"options=blend,glb,gltf,raw help='model export format'"`
+		AllLODLevels              bool   `cfg:"help='include detail levels without collision or shadow meshes'"`
 		IncludeLODS               bool   `cfg:"help='include meshes of all levels-of-detail'"`
 		IncludeGibs               bool   `cfg:"help='include meshes with gib materials'"`
 		EnableAnimations          bool   `cfg:"help='export model animations, can take much longer'"`

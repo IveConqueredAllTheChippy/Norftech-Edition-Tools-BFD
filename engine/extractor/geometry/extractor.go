@@ -652,40 +652,15 @@ func separateUDims(doc *gltf.Document, indexAccessor, texcoordAccessor *gltf.Acc
 
 	UDIMs := make(map[uint32][]uint32)
 	for i := uint32(0); i+2 < uint32(len(indexSlice)); i += 3 {
-		var uv [2]float32
-		vertex := indexSlice[i]
-		if _, err := binary.Decode(buffer.Data[vertex*vertexStride+texcoordOffset:], binary.LittleEndian, &uv); err != nil {
-			return nil, err
-		}
-
-		udim := make([]uint32, 3)
-		if uv[1] < 0 && matName != "m_tracks_01" {
-			udim[0] = uint32(math.Max(float64(uv[0]), 0.0)) | uint32(1-uv[1])<<5
-		} else {
-			// include all negative v values in the udim with v == 0
-			// Also make the bastion tracks stay on the first udim
-			udim[0] = uint32(math.Max(float64(uv[0]), 0.0))
-		}
-		for j := i + 1; j < i+3; j += 1 {
-			vertex := indexSlice[j]
-			if _, err := binary.Decode(buffer.Data[vertex*vertexStride+texcoordOffset:], binary.LittleEndian, &uv); err != nil {
+		var uvs [3][2]float32
+		for corner := range uvs {
+			vertex := indexSlice[int(i)+corner]
+			if _, err := binary.Decode(buffer.Data[vertex*vertexStride+texcoordOffset:], binary.LittleEndian, &uvs[corner]); err != nil {
 				return nil, err
 			}
-			if uv[1] < 0 {
-				udim[j-i] = uint32(math.Max(float64(uv[0]), 0.0)) | uint32(1-uv[1])<<5
-			} else {
-				udim[j-i] = uint32(math.Max(float64(uv[0]), 0.0))
-			}
 		}
-		var minUdim uint32
-		if udim[0] < udim[1] && udim[0] < udim[2] {
-			minUdim = udim[0]
-		} else if udim[1] < udim[2] {
-			minUdim = udim[1]
-		} else {
-			minUdim = udim[2]
-		}
-		UDIMs[minUdim] = append(UDIMs[minUdim], indexSlice[i], indexSlice[i+1], indexSlice[i+2])
+		tile := triangleUDIM(uvs, matName)
+		UDIMs[tile] = append(UDIMs[tile], indexSlice[i:i+3]...)
 	}
 
 	return UDIMs, nil
@@ -838,7 +813,7 @@ func setExtras(doc *gltf.Document, geometryGroup stingray.Hash, extras map[strin
 }
 
 // Match the unit's detail-list mesh indices to the geometry group's names.
-func omittedDetailMeshes(info *unit.Info, meshes []MeshInfo, names []stingray.ThinHash) map[stingray.ThinHash]bool {
+func detailMeshLevels(info *unit.Info, meshes []MeshInfo, names []stingray.ThinHash) map[stingray.ThinHash]int {
 	if len(info.LODGroups) == 0 {
 		return nil
 	}
@@ -854,46 +829,18 @@ func omittedDetailMeshes(info *unit.Info, meshes []MeshInfo, names []stingray.Th
 	} else if info.GeometryGroup.Value == 0 || len(meshes) != len(names) {
 		return nil
 	}
-	omitted := make(map[stingray.ThinHash]bool)
-detailGroup:
-	for _, group := range info.LODGroups {
-		if len(group.Entries) < 2 {
-			continue
-		}
-		best, highest := -1, uint64(0)
-		for level, entry := range group.Entries {
-			var indices uint64
-			for _, index := range entry.Indices {
-				if uint64(index) >= uint64(len(meshes)) {
-					continue detailGroup
-				}
-				for _, part := range meshes[index].Groups {
-					indices += uint64(part.NumIndices)
-				}
-			}
-			if indices > highest {
-				best, highest = level, indices
-			}
-		}
-		if best < 0 {
-			continue
-		}
-		kept := make(map[stingray.ThinHash]bool)
-		for _, index := range group.Entries[best].Indices {
-			kept[names[index]] = true
-		}
-		for level, entry := range group.Entries {
-			if level == best {
-				continue
-			}
-			for _, index := range entry.Indices {
-				if name := names[index]; !kept[name] {
-					omitted[name] = true
-				}
-			}
+	entries := make([]unit.DetailMesh, len(meshes))
+	for i, mesh := range meshes {
+		entries[i] = unit.DetailMesh{Name: names[i], Groups: mesh.Groups}
+	}
+	ranked, _ := unit.RankDetail(info, entries)
+	levels := make(map[stingray.ThinHash]int, len(ranked))
+	for i, rank := range ranked {
+		if old, ok := levels[names[i]]; !ok || rank < old {
+			levels[names[i]] = rank
 		}
 	}
-	return omitted
+	return levels
 }
 
 func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, meshInfos []MeshInfo, bones []stingray.ThinHash, meshLayouts []unit.MeshLayout, unitInfo *unit.Info, meshNodes *[]uint32, materialIndices []MaterialVariantMap, parent uint32, skin *uint32) error {
@@ -965,63 +912,22 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 		}
 	}
 
-	boneList := make([]int, 0)
-	gameMeshIdx := -1
-	for idx, bone := range unitInfo.Bones {
-		if len(bone.Children) == 0 {
-			continue
-		}
-		name := ctx.LookupThinHash(bone.NameHash)
-		if strings.Contains(name, "game") ||
-			strings.Contains(name, "cha_seaf_soldier_male") {
-			gameMeshIdx = idx
-		}
-		if strings.Contains(name, "game") ||
-			strings.Contains(name, "cha_seaf_soldier_male") ||
-			strings.Contains(name, "shadow") ||
-			strings.Contains(name, "rubble") {
-			boneList = append(boneList, idx)
-		}
-	}
+	meshTable := NewMeshTable(unitInfo, ctx.LookupThinHash)
 
-	children := make([]uint32, 0)
-	for {
-		if len(boneList) == 0 {
-			break
-		}
-		boneIdx := boneList[0]
-		boneList = boneList[1:]
-		if boneIdx != -1 {
-			children = append(children, unitInfo.Bones[boneIdx].Children...)
-			for _, child := range unitInfo.Bones[boneIdx].Children {
-				boneList = append(boneList, int(child))
+	allLevels := cfg.Model.IncludeLODS || cfg.Model.AllLODLevels
+	var levels map[stingray.ThinHash]int
+	if ctx.UnknownMeshDetail() {
+		levels = detailMeshLevels(unitInfo, meshInfos, bones)
+	}
+	hasBody := false
+	if ctx.UnknownMeshDetail() {
+		for _, name := range bones {
+			part := ctx.LookupThinHash(name)
+			if !HiddenMesh(part) && BodyWord(part) == "" {
+				hasBody = true
+				break
 			}
 		}
-	}
-
-	gameMeshes := make(map[string][]string)
-	for _, child := range children {
-		boneName := ctx.LookupThinHash(unitInfo.Bones[child].NameHash)
-		if strings.Contains(boneName, "0x") {
-			continue
-		}
-		meshName := boneName
-		if strings.Contains(boneName, "_LOD") {
-			meshName = boneName[:len(boneName)-5]
-		}
-		meshName = strings.TrimSuffix(meshName, "_shadow")
-		if _, ok := gameMeshes[meshName]; !ok {
-			gameMeshes[meshName] = make([]string, 0)
-		}
-		gameMeshes[meshName] = append(gameMeshes[meshName], boneName)
-	}
-	for key := range gameMeshes {
-		slices.Sort(gameMeshes[key])
-	}
-
-	var omitDetail map[stingray.ThinHash]bool
-	if ctx.UnknownMeshDetail() && !cfg.Model.IncludeLODS {
-		omitDetail = omittedDetailMeshes(unitInfo, meshInfos, bones)
 	}
 
 	for i, header := range meshInfos {
@@ -1038,22 +944,19 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 		}
 
 		groupName := ctx.LookupThinHash(bones[i])
-		if groupName == bones[i].String() && omitDetail[bones[i]] {
+		if hasBody && BodyWord(groupName) == "cull" {
 			continue
 		}
-		meshName := strings.TrimSuffix(groupName, "_LOD0")
-		var lodValue int = -1
-		for i := range 8 {
-			meshName = strings.TrimSuffix(meshName, fmt.Sprintf("_LOD%v", i+1))
-		}
-		if lodNames, ok := gameMeshes[meshName]; ok && !cfg.Model.IncludeLODS && skipsLowerLOD(lodNames, groupName) {
+		dataLevel := levels[bones[i]]
+		lodNames := meshTable.lodNames(groupName)
+		lodValue := slices.Index(lodNames, groupName)
+		level, skip := meshTable.importDetail(groupName == bones[i].String(), lodValue, dataLevel, allLevels)
+		if skip {
 			continue
-		} else if ok {
-			lodValue = slices.Index(lodNames, groupName)
 		}
 
 		var fbxConvertIdx, transformBoneIdxGeo int = -1, -1
-		var transformMatrix mgl32.Mat4 = mgl32.Ident4()
+		transformMatrix := mgl32.Ident4()
 		var err error
 		_, fbxConvertIdx, transformBoneIdxGeo = GetMeshNameFbxConvertAndTransformBone(unitInfo, bones[i])
 		vertexBuffer, contains := layoutToVertexBufferView[header.MeshLayoutIndex]
@@ -1124,15 +1027,20 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 				materialName = "unknown"
 			}
 
-			if strings.Contains(materialName, "gibs") && !cfg.Model.IncludeGibs {
+			if SkipsGroupMaterial(materialName, cfg.Model.IncludeGibs, cfg.Model.IncludeLODS) {
 				continue
 			}
 
-			if strings.Contains(materialName, "collis") && !cfg.Model.IncludeLODS {
-				continue
+			var material *uint32
+			if len(materialIndices) != 0 && int(group.MaterialIdx) < len(header.Materials) {
+				if index, ok := materialIndices[0].MaterialHashToIndex[header.Materials[group.MaterialIdx]]; ok {
+					material = &index
+				}
 			}
-
-			if strings.Contains(materialName, "shadow") && !cfg.Model.IncludeLODS {
+			// An unnamed slot can still resolve to a technical shader. Do
+			// not add another detail level of it when the SDK requests LODs.
+			if cfg.Model.AllLODLevels && !cfg.Model.IncludeLODS && level > 0 &&
+				material != nil && SkipsGroupMaterial(doc.Materials[*material].Name, true, false) {
 				continue
 			}
 
@@ -1163,31 +1071,8 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 			//   * Remap raw joints using skeleton maps
 			//   * Flip normals if reorientation changed winding order of vertices
 			//   * Separate UDIMs
-			var transformBoneIdxMesh int32 = -1
 			var meshHeader unit.MeshHeader
-			for _, meshInfo := range unitInfo.MeshInfos {
-				if meshInfo.Header.MeshName == bones[i] {
-					transformBoneIdxMesh = int32(meshInfo.Header.TransformIdx)
-					meshHeader = meshInfo.Header
-					break
-				}
-			}
-			if transformBoneIdxGeo != -1 {
-				transformMatrix = unitInfo.Bones[transformBoneIdxGeo].Matrix
-			}
-			// If translation, rotation, and scale are identities, use the TransformIndex instead
-			if transformMatrix.ApproxEqual(mgl32.Ident4()) && transformBoneIdxMesh != -1 {
-				transformMatrix = unitInfo.Bones[transformBoneIdxMesh].Matrix
-			}
-
-			if transformBoneIdxGeo == -1 && transformBoneIdxMesh == -1 && groupNameBoneIdx != -1 {
-				transformMatrix = unitInfo.Bones[groupNameBoneIdx].Matrix
-			}
-
-			// Transform coordinates into glTF ones
-			if fbxConvertIdx == -1 {
-				transformMatrix = stingray.ToGLTFMatrix.Mul4(transformMatrix)
-			}
+			transformMatrix, meshHeader = meshTransform(unitInfo, bones[i], fbxConvertIdx, transformBoneIdxGeo, groupNameBoneIdx, transformMatrix)
 
 			if positionAccessor, contains := groupAttr[gltf.POSITION]; contains {
 				addPositionMinMax(doc, transformMatrix, mgl32.Vec3(meshHeader.AABB.Min), mgl32.Vec3(meshHeader.AABB.Max), positionAccessor)
@@ -1287,13 +1172,7 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 					entityHash = newHash
 				}
 			}
-			mask, contains := visibilityMaskData[entityHash]
-			if !contains {
-				// Some model names do not match any of the names of the entities that include them
-				// so they need to be patched up to get the correct visibility masks
-				entityHash = datalib.UnitsToEntities(ctx.FileID().Name)
-				mask, contains = visibilityMaskData[entityHash]
-			}
+			mask := VisibilityMask(visibilityMaskData, ctx.FileID().Name, entityHash)
 			visibilityMasks = make(map[uint16]map[string]any)
 			udimIndexAccessors := make(map[uint32]uint32)
 			visiblityMaskLength := mask.Length()
@@ -1310,7 +1189,7 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 						for _, udim := range slices.Sorted(maps.Keys(UDIMs)) {
 							udimIndexAccessors[udim] = modeler.WriteIndices(doc, UDIMs[udim])
 						}
-						for i := 0; contains && i < visiblityMaskLength; i++ {
+						for i := 0; i < visiblityMaskLength; i++ {
 							visibilityMasks[mask.MaskInfos[i].Index] = map[string]any{
 								"name":           ctx.LookupThinHash(mask.MaskInfos[i].Name),
 								"index":          mask.MaskInfos[i].Index,
@@ -1320,8 +1199,8 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 					}
 				}
 			}
-			includeLOD := (cfg.Model.IncludeLODS && lodValue != 0 || strings.Contains(groupName, "0x") || gameMeshIdx == -1)
-			if (cfg.Model.JoinComponents || visiblityMaskLength == 0) && lodValue == 0 || includeLOD {
+			requestedLower := cfg.Model.IncludeLODS && lodValue != 0 || cfg.Model.AllLODLevels && level > 0
+			if meshTable.fullIndices(groupName, lodValue == 0, cfg.Model.JoinComponents || visiblityMaskLength == 0, requestedLower) {
 				udimIndexAccessors[0] = *groupIndices
 			}
 
@@ -1329,18 +1208,11 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 				AddBoundingBox(doc, nodeName+" Bounding Box", meshHeader, unitInfo, meshNodes)
 			}
 
-			var material *uint32
-			// There are a couple of models where there are fewer materials than meshes, so this is here
-			// to prevent us from panicking if we're exporting one of those
+			// Some models have no material table.
 			if len(materialIndices) == 0 {
 				name := ctx.LookupThinHash(header.Materials[group.MaterialIdx])
 				material = extr_material.AddDummyMaterial(doc, name)
 				ctx.Warnf("Unit does not contain any materials")
-			} else if int(group.MaterialIdx) < len(header.Materials) {
-				materialVal, ok := materialIndices[0].MaterialHashToIndex[header.Materials[group.MaterialIdx]]
-				if ok {
-					material = &materialVal
-				}
 			}
 
 			var mappings []map[string]any = nil
@@ -1396,6 +1268,9 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 				}
 				udimNodeName = fmt.Sprintf("%v %v", nodeName, visibilityMasks[uint16(udim)]["name"])
 			}
+			if cfg.Model.AllLODLevels && level > 0 {
+				udimNodeName += fmt.Sprintf("_lod%d", level)
+			}
 			doc.Nodes = append(doc.Nodes, &gltf.Node{
 				Name: udimNodeName,
 				Mesh: gltf.Index(uint32(len(doc.Meshes)) - 1),
@@ -1413,6 +1288,14 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 				}
 				doc.Nodes[node].Extras = extras
 			}
+			if cfg.Model.AllLODLevels {
+				extras, _ := doc.Nodes[node].Extras.(map[string]any)
+				if extras == nil {
+					extras = make(map[string]any)
+				}
+				extras["sdk_lod"] = level
+				doc.Nodes[node].Extras = extras
+			}
 			doc.Nodes[parent].Children = append(doc.Nodes[parent].Children, node)
 			*meshNodes = append(*meshNodes, node)
 		}
@@ -1426,4 +1309,41 @@ func LoadGLTF(ctx *extractor.Context, gpuR io.ReadSeeker, doc *gltf.Document, me
 // the shadow bone, and its main mesh must not be dropped for that.
 func skipsLowerLOD(lodNames []string, groupName string) bool {
 	return slices.Contains(lodNames, groupName) && lodNames[0] != groupName
+}
+
+// MeshReversesWinding reports whether export reverses the index order.
+func MeshReversesWinding(info *unit.Info, name stingray.ThinHash) bool {
+	_, fbx, transform := GetMeshNameFbxConvertAndTransformBone(info, name)
+	bone := slices.IndexFunc(info.Bones, func(b unit.Bone) bool { return b.NameHash == name })
+	matrix, _ := meshTransform(info, name, fbx, transform, bone, mgl32.Ident4())
+	return matrix.Det() < 0
+}
+
+func meshTransform(unitInfo *unit.Info, meshName stingray.ThinHash, fbxConvertIdx, transformBoneIdxGeo, groupNameBoneIdx int, transformMatrix mgl32.Mat4) (mgl32.Mat4, unit.MeshHeader) {
+	var transformBoneIdxMesh int32 = -1
+	var meshHeader unit.MeshHeader
+	for _, meshInfo := range unitInfo.MeshInfos {
+		if meshInfo.Header.MeshName == meshName {
+			transformBoneIdxMesh = int32(meshInfo.Header.TransformIdx)
+			meshHeader = meshInfo.Header
+			break
+		}
+	}
+	if transformBoneIdxGeo != -1 {
+		transformMatrix = unitInfo.Bones[transformBoneIdxGeo].Matrix
+	}
+	// If translation, rotation, and scale are identities, use the TransformIndex instead
+	if transformMatrix.ApproxEqual(mgl32.Ident4()) && transformBoneIdxMesh != -1 {
+		transformMatrix = unitInfo.Bones[transformBoneIdxMesh].Matrix
+	}
+
+	if transformBoneIdxGeo == -1 && transformBoneIdxMesh == -1 && groupNameBoneIdx != -1 {
+		transformMatrix = unitInfo.Bones[groupNameBoneIdx].Matrix
+	}
+
+	// Transform coordinates into glTF ones
+	if fbxConvertIdx == -1 {
+		transformMatrix = stingray.ToGLTFMatrix.Mul4(transformMatrix)
+	}
+	return transformMatrix, meshHeader
 }

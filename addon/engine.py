@@ -205,18 +205,20 @@ class Bridge:
 bridge = Bridge()
 
 
-def export_args(game, unit, scratch, fingerprint=None, archives=()):
+def export_args(game, unit, scratch, fingerprint=None, archives=(), *, all_lod_levels=False):
     args = ["--game", game, "--unit", unit, "--out", scratch]
     if fingerprint:
         args.extend(["--fingerprint", fingerprint])
     if archives:
         args.extend(["--archives", ",".join(archives)])
+    if all_lod_levels:
+        args.append("--all-lod-levels")
     return args
 
 
 @contextmanager
-def stage_model(game, unit):
+def stage_model(game, unit, *, all_lod_levels=False):
     game = game_path(game)
     with TemporaryDirectory(prefix="norftech-", dir=staging_root()) as scratch:
-        response = Command().run(["export-glb", *export_args(game, unit, scratch)])
+        response = Command().run(["export-glb", *export_args(game, unit, scratch, all_lod_levels=all_lod_levels)])
         yield read_manifest(scratch, response)

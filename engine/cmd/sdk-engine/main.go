@@ -34,6 +34,7 @@ type fileRecord struct {
 }
 
 type manifest struct {
+	AllLODLevels    bool               `json:"all_lod_levels,omitempty"`
 	MissingTextures []string           `json:"missing_textures,omitempty"`
 	Materials       []armourMaterial   `json:"materials,omitempty"`
 	Files           []fileRecord       `json:"files"`
@@ -132,7 +133,9 @@ func (e *engine) run(ctx context.Context, cmd string, args []string, stage *requ
 	kind := flags.String("type", "", "resource type hash")
 	name := flags.String("name", "", "resource name hash")
 	var expected, archiveList string
+	var allLODLevels bool
 	if cmd == "export-glb" {
+		flags.BoolVar(&allLODLevels, "all-lod-levels", false, "include lower detail levels")
 		flags.StringVar(&expected, "fingerprint", "", "required game build fingerprint")
 		flags.StringVar(&archiveList, "archives", "", "comma-separated armour kit archive hashes")
 	}
@@ -171,7 +174,7 @@ func (e *engine) run(ctx context.Context, cmd string, args []string, stage *requ
 	result.Warnings = e.app.Warnings
 	switch cmd {
 	case "export-glb":
-		err = e.glb(ctx, dir, *unit, archiveList, &result)
+		err = e.glb(ctx, dir, *unit, archiveList, &result, allLODLevels)
 	case "export-raw":
 		err = e.raw(ctx, dir, *kind, *name, &result)
 	}
@@ -187,7 +190,7 @@ func (e *engine) run(ctx context.Context, cmd string, args []string, stage *requ
 	return filepath.Join(dir, "manifest.json"), nil
 }
 
-func (e *engine) glb(ctx context.Context, dir, unit, archiveList string, result *manifest) error {
+func (e *engine) glb(ctx context.Context, dir, unit, archiveList string, result *manifest, allLODLevels bool) error {
 	units := strings.Split(unit, ",")
 	ids := make([]stingray.FileID, 0, len(units))
 	for _, input := range units {
@@ -213,6 +216,8 @@ func (e *engine) glb(ctx context.Context, dir, unit, archiveList string, result 
 	var cfg appconfig.Config
 	config.InitDefault(&cfg)
 	cfg.Model.Format = "glb"
+	cfg.Model.AllLODLevels = allLODLevels
+	result.AllLODLevels = allLODLevels
 	cfg.Unit.SingleFile = true
 	ctx = extractor.WithUnknownMeshDetail(extractor.WithStableTerrain(ctx))
 	if len(archives) != 0 {
@@ -311,7 +316,7 @@ func (e *engine) raw(ctx context.Context, dir, kind, name string, result *manife
 }
 
 func main() {
-	const usage = "usage: sdk-engine version | export-glb | export-raw | index | mods | serve"
+	const usage = "usage: sdk-engine version | export-glb | export-raw | index | catalogue | mods | serve"
 	if len(os.Args) == 2 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
 		fmt.Println(usage)
 		return
@@ -336,6 +341,11 @@ func main() {
 		}
 	case "index":
 		path, err = runIndex(args)
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+	case "catalogue":
+		err = runUnits(args)
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}

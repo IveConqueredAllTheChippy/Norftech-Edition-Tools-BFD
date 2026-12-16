@@ -1,6 +1,7 @@
 """Search and import from the Norftech sidebar."""
 
 import json
+import re
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import shutil
@@ -12,7 +13,7 @@ from time import monotonic
 import bpy
 from bpy.app.handlers import persistent
 
-from . import engine, search
+from . import engine, identity, search
 from .model import ModelImport
 
 
@@ -48,7 +49,7 @@ class SearchState:
     def refresh(self, context, reindex=True):
         if context is None or context.window_manager is None:
             return
-        props = context.window_manager.norftech_search
+        props = identity.wm_props("search", context.window_manager)
         try:
             game = engine.game_path(preferences(context).game_folder)
         except (engine.EngineError, OSError):
@@ -144,7 +145,7 @@ def search_tick():
     state.progress = ""
     state.searched = not state.error
     state.pending = state.command = None
-    props = bpy.context.window_manager.norftech_search
+    props = identity.wm_props("search", bpy.context.window_manager)
     show_results(props)
     if not state.error and active_filters(props) != state.filters_used:
         # A new look at the game folder no longer offers a ticked value: list again without it.
@@ -240,7 +241,7 @@ def update_local(_props, context):
 def update_fold(_item, context):
     if state.restoring or state.syncing:
         return
-    props = context.window_manager.norftech_search
+    props = identity.wm_props("search", context.window_manager)
     state.folded = frozenset(item.group for item in props.items if item.header and item.folded)
     state.keep = selected(context)
     state.refresh(context, reindex=False)
@@ -259,7 +260,7 @@ def update_selection(props, context):
     interval = context.preferences.inputs.mouse_double_click_time / 1000
     if previous and previous[0] == mouse_target and now - previous[1] <= interval:
         state.last_pick = None
-        bpy.ops.norftech.import_result("INVOKE_DEFAULT")
+        identity.run("import_result", "INVOKE_DEFAULT")
 
 
 class ResultItem(bpy.types.PropertyGroup):
@@ -306,6 +307,7 @@ class SearchProperties(bpy.types.PropertyGroup):
 
 
 class NORFTECH_UL_results(bpy.types.UIList):
+    bl_idname = identity.list_id("results")
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         if item.header:
             layout.prop(item, "folded", text=f"{item.name} ({item.count})", emboss=False,
@@ -315,19 +317,19 @@ class NORFTECH_UL_results(bpy.types.UIList):
 
 
 def selected(context):
-    offset = context.window_manager.norftech_search.selected
+    offset = identity.wm_props("search", context.window_manager).selected
     return state.entries[offset].row if 0 <= offset < len(state.entries) else None
 
 
 def import_selection(context, row):
     if row is None or state.index is None:
         return "", ()
-    props = context.window_manager.norftech_search
+    props = identity.wm_props("search", context.window_manager)
     return state.index.import_selection(row, props.body, props.helmet, props.cape)
 
 
 class RunningImport:
-    def __init__(self, game, unit, fingerprint, archives=()):
+    def __init__(self, game, unit, fingerprint, archives=(), *, all_lod_levels=False):
         self.process = engine.Command()
         self.result = SimpleQueue()
         self.scratch = Path(mkdtemp(prefix="norftech-", dir=engine.staging_root()))
@@ -340,7 +342,8 @@ class RunningImport:
 
         def work():
             try:
-                args = engine.export_args(game, unit, self.scratch, fingerprint, archives)
+                args = engine.export_args(game, unit, self.scratch, fingerprint, archives,
+                                          all_lod_levels=all_lod_levels)
                 response = engine.bridge.export(args, self.process)
                 self.result.put(engine.read_manifest(self.scratch, response))
             except (OSError, ValueError, RuntimeError, KeyError) as error:
@@ -404,7 +407,7 @@ def holds_import(running_ids, mode):
     runs on the user's object. An operator that merely stays on (turning the view, an add-on's)
     must not hold the import in Object Mode, since some never end.
     """
-    others = [name for name in running_ids if name.upper().replace(".", "_OT_") != "NORFTECH_OT_IMPORT_RESULT"]
+    others = [name for name in running_ids if name.upper().replace(".", "_OT_") != identity.operator_class_id("import_result")]
     return any(is_transform(name) for name in others) or (bool(others) and mode != "OBJECT")
 
 
@@ -429,11 +432,33 @@ def import_tick():
 
 
 class NORFTECH_OT_import_result(bpy.types.Operator):
-    bl_idname = "norftech.import_result"
+    bl_idname = identity.op("import_result")
     bl_label = "Import"
     bl_options = {"UNDO"}
 
+    # The model grid imports by hash through this same operator, so it keeps the guards,
+    # the progress line and the Cancel button of the search panel.
+    unit: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})
+    archives: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})   # comma-separated, for an armour piece
+
+    def archive_list(self):
+        """The archives named by the caller, or None if any is not a 16-digit hash."""
+        items = tuple(item for item in self.archives.split(",") if item)
+        if len(items) > 64 or not all(re.fullmatch(r"[0-9a-f]{16}", item) for item in items):
+            return None
+        return items
+
     def invoke(self, context, event):
+        if self.unit:
+            if (active or state.pending is not None or not re.fullmatch(r"[0-9a-f]{16}", self.unit)
+                    or self.archive_list() is None):
+                return {"CANCELLED"}
+            if self.unit in SLOW:
+                return context.window_manager.invoke_confirm(
+                    self, event, title="Import ICBM silo?",
+                    message="This model takes about 20 seconds to export.", confirm_text="Import",
+                )
+            return self.execute(context)
         row = selected(context)
         if active or state.pending is not None or not import_selection(context, row)[0]:
             return {"CANCELLED"}
@@ -446,17 +471,26 @@ class NORFTECH_OT_import_result(bpy.types.Operator):
 
     def execute(self, context):
         global active
-        row = selected(context)
-        if active is not None or row is None or state.index is None or state.pending is not None:
-            return {"CANCELLED"}
-        unit, archives = import_selection(context, row)
+        if self.unit:
+            if (active is not None or state.pending is not None or not re.fullmatch(r"[0-9a-f]{16}", self.unit)
+                    or self.archive_list() is None):
+                return {"CANCELLED"}
+            unit, archives, row = self.unit, self.archive_list(), None
+        else:
+            row = selected(context)
+            if active is not None or row is None or state.index is None or state.pending is not None:
+                return {"CANCELLED"}
+            unit, archives = import_selection(context, row)
         if not unit:
             return {"CANCELLED"}
         try:
-            if engine.game_path(preferences(context).game_folder) != state.game:
+            game = engine.game_path(preferences(context).game_folder)
+            if row is not None and game != state.game:
                 raise engine.EngineError("The game folder has changed. Search again.")
             state.notice = ""
-            active = RunningImport(state.game, unit, state.index.fingerprint, archives)
+            fingerprint = state.index.fingerprint if state.index is not None and state.game == game else None
+            active = RunningImport(game, unit, fingerprint, archives,
+                                   all_lod_levels=preferences(context).import_all_lods)
         except (OSError, RuntimeError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -497,7 +531,7 @@ class NORFTECH_OT_import_result(bpy.types.Operator):
             return {"PASS_THROUGH"}
         if (event.type == "LEFTMOUSE" and self.import_area in context.window.screen.areas[:]
                 and self.import_area.type == "VIEW_3D" and any(
-                    region.type == "UI" and region.active_panel_category == "Norftech"
+                    region.type == "UI" and region.active_panel_category == identity.CATEGORY
                     and region.x <= event.mouse_x < region.x + region.width
                     and region.y <= event.mouse_y < region.y + region.height
                     for region in self.import_area.regions
@@ -507,12 +541,12 @@ class NORFTECH_OT_import_result(bpy.types.Operator):
 
 
 class NORFTECH_OT_clear_filters(bpy.types.Operator):
-    bl_idname = "norftech.clear_filters"
+    bl_idname = identity.op("clear_filters")
     bl_label = "Clear filters"
     bl_description = "Untick every filter. The search text stays"
 
     def execute(self, context):
-        props = context.window_manager.norftech_search
+        props = identity.wm_props("search", context.window_manager)
         state.syncing = True
         try:
             for item in props.filter_values:
@@ -525,7 +559,7 @@ class NORFTECH_OT_clear_filters(bpy.types.Operator):
 
 
 class NORFTECH_OT_cancel_import(bpy.types.Operator):
-    bl_idname = "norftech.cancel_import"
+    bl_idname = identity.op("cancel_import")
     bl_label = "Cancel"
 
     def execute(self, context):
@@ -553,10 +587,11 @@ def draw_wrapped(layout, context, text, *, path=False):
 
 
 class NORFTECH_PT_search(bpy.types.Panel):
+    bl_idname = identity.panel_id("search")
     bl_label = "Asset Search"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "Norftech"
+    bl_category = identity.CATEGORY
 
     def draw(self, context):
         layout = self.layout
@@ -567,19 +602,20 @@ class NORFTECH_PT_search(bpy.types.Panel):
             layout.label(text="Game folder")
             layout.prop(prefs, "game_folder", text="")
             return
-        props = context.window_manager.norftech_search
+        props = identity.wm_props("search", context.window_manager)
         locked = active is not None and not active.finished and active.importer is not None
         inputs = layout.column()
         inputs.enabled = not locked
         inputs.prop(props, "query")
         inputs.prop(props, "kind", expand=True)
+        inputs.prop(prefs, "import_all_lods")
         if state.game == game and state.index:
             self.draw_view(inputs, props)
         if state.progress or state.error or state.notice:
             draw_wrapped(layout, context, state.progress or state.error or state.notice)
         if active and not active.finished:
             draw_wrapped(layout, context, active.progress)
-            layout.operator("norftech.cancel_import")
+            layout.operator(identity.op("cancel_import"))
         results = layout.column()
         results.enabled = not locked
         if state.game == game:
@@ -593,7 +629,7 @@ class NORFTECH_PT_search(bpy.types.Panel):
                 results.label(text=f"Showing {state.shown} of {state.total}"
                               + (f" · {', '.join(self.active_filters(props))}" if self.active_filters(props) else ""))
             if state.entries:
-                results.template_list("NORFTECH_UL_results", "", props, "items", props, "selected", rows=8)
+                results.template_list(identity.list_id("results"), "", props, "items", props, "selected", rows=8)
                 self.draw_details(results, context, props)
             elif state.searched:
                 results.label(text="Nothing found.")
@@ -624,7 +660,7 @@ class NORFTECH_PT_search(bpy.types.Panel):
                     column = box.column(align=True)
                     for item in values:
                         column.prop(item, "checked", text=f"{item.value} ({item.count})")
-            box.operator("norftech.clear_filters")
+            box.operator(identity.op("clear_filters"))
         row = layout.row(align=True)
         row.label(text="Group")
         for value in search.GROUPS[props.kind]:
@@ -664,7 +700,7 @@ class NORFTECH_PT_search(bpy.types.Panel):
         unit, _ = import_selection(context, row)
         button = detail.row()
         button.enabled = bool(unit and not active and state.pending is None)
-        button.operator("norftech.import_result")
+        button.operator(identity.op("import_result"))
         if not unit:
             if row.kit and row.kit.get("type") == "Cape":
                 reason = "Capes can't be imported yet."
@@ -712,7 +748,7 @@ SEARCH_CONTROLS = ("query", "kind", "group", "sort", "reverse", "body", "helmet"
 def save_search_on_load(*_):
     wm = bpy.context.window_manager
     if wm is not None:
-        props = wm.norftech_search
+        props = identity.wm_props("search", wm)
         ticks = {(item.feature, item.value) for item in props.filter_values if item.checked}
         state.saved_controls = ({name: getattr(props, name) for name in SEARCH_CONTROLS},
                                 props.selected, ticks)
@@ -726,7 +762,7 @@ def restore_search_on_load(*_):
     if wm is None or saved is None:
         return
     controls, selection, ticks = saved
-    props = wm.norftech_search
+    props = identity.wm_props("search", wm)
     state.restoring = True
     try:
         for name, value in controls.items():
@@ -741,7 +777,7 @@ CLASSES = (ResultItem, FilterValue, SearchProperties, NORFTECH_UL_results, NORFT
 
 
 def register():
-    bpy.types.WindowManager.norftech_search = bpy.props.PointerProperty(type=SearchProperties)
+    identity.set_wm_props("search", SearchProperties)
     bpy.app.handlers.load_pre.append(save_search_on_load)
     bpy.app.handlers.load_post.append(restore_search_on_load)
     bpy.app.handlers.undo_pre.append(stop_import_before_undo)
@@ -755,4 +791,4 @@ def unregister():
     bpy.app.handlers.load_post.remove(restore_search_on_load)
     bpy.app.handlers.undo_pre.remove(stop_import_before_undo)
     bpy.app.handlers.redo_pre.remove(stop_import_before_undo)
-    del bpy.types.WindowManager.norftech_search
+    identity.del_wm_props("search")

@@ -37,7 +37,7 @@ func TestIndexRejectsDamagedArchive(t *testing.T) {
 
 func TestExportRejectsUnknownArchive(t *testing.T) {
 	e := &engine{app: &app.App{DataDir: &stingray.DataDir{}}}
-	err := e.glb(context.Background(), t.TempDir(), "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", &manifest{})
+	err := e.glb(context.Background(), t.TempDir(), "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", &manifest{}, false)
 	if err == nil || !strings.Contains(err.Error(), "is absent from this build") {
 		t.Fatalf("expected unknown archive refusal, got %v", err)
 	}
